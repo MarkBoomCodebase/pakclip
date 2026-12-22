@@ -1,0 +1,69 @@
+# ==============================================================================
+# PakClip (Databasket) — Root .gitignore for GitHub
+# Keeps source code, docs/, replica/, examples/, licenses/, tests/, and config
+# tracked while excluding build outputs, runtime SQLite/uploads, and secrets.
+# ==============================================================================
+
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js / OpenNext / Cloudflare Wrangler build & local runtime caches
+.next/
+app/.next/
+.open-next/
+app/.open-next/
+.wrangler/
+app/.wrangler/
+out/
+app/out/
+build/
+dist/
+.vercel/
+*.tsbuildinfo
+
+# Test reports & coverage
+playwright-report/
+app/playwright-report/
+test-results/
+app/test-results/
+coverage/
+app/coverage/
+
+# Runtime local SQLite databases & uploaded media / dev keys
+app/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Environment & secret files (always allow .env.example templates)
+.env
+.env.local
+.env.*.local
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+.local-dev-key
+!.env.example
+!app/.env.example
+
+# Logs & temporary directories
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+tmp/
+temp/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
