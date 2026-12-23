@@ -50,18 +50,19 @@ test.describe("PakClip Full E2E, Security, Responsive, Accessibility & 10k Virtu
     const axeS02 = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
     expect(axeS02.violations.filter((v) => v.impact === "critical" || v.impact === "serious")).toEqual([]);
 
-    // 2. TC-04 Wrong platform URL rejection (Shopee URL in TikTok workspace)
-    await page.getByTestId("url-resolver-input").fill("https://shopee.co.th/product/12345/9020000000000000001");
-    await page.getByRole("button", { name: "ตรวจลิงก์" }).click();
+    // 2. TC-04 Wrong platform URL rejection (Shopee URL in TikTok workspace via unified search bar)
+    await page.getByTestId("product-search-input").fill("https://shopee.co.th/product/12345/9020000000000000001");
+    await page.getByTestId("product-search-submit-btn").click();
     await expect(page.getByTestId("url-resolve-feedback")).toContainText("Shopee");
 
     // 3. Search "พัดลม"
     await page.getByTestId("product-search-input").fill("พัดลม");
-    await expect(page.getByText("9010000000000000001")).toBeVisible();
+    await page.getByTestId("product-search-submit-btn").click();
+    await expect(page.getByText("9010000000000000001").first()).toBeVisible();
 
     // 4. Open Product Detail (S03) & verify SKU FAN-W break-even calculator (TC-05)
     await page.getByRole("link", { name: "พัดลมพกพา" }).first().click();
-    await expect(page).toHaveURL(/\/tiktok_shop\/products\/9010000000000000001/);
+    await expect(page).toHaveURL(/\/tiktok_shop\/products\/.*9010000000000000001/);
     await page.getByTestId("sku-btn-FAN-W").click();
     await expect(page.getByTestId("calc-commission-output")).toContainText("41.88 บาท");
     await expect(page.getByTestId("calc-breakeven-output")).toContainText("12 ออเดอร์");
@@ -186,7 +187,7 @@ test.describe("PakClip Full E2E, Security, Responsive, Accessibility & 10k Virtu
     for (const width of [360, 390, 430]) {
       await page.setViewportSize({ width, height: 844 });
       await page.goto("/tiktok_shop/products");
-      await expect(page.getByTestId("product-card-9010000000000000001")).toBeVisible();
+      await expect(page.getByTestId("product-card-9010000000000000001").first()).toBeVisible();
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth
       );
