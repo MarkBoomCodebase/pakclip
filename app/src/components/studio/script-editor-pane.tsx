@@ -1,19 +1,24 @@
 "use client";
 
 import React, { useState } from "react";
-import { AlertTriangle, FileText, History, RefreshCw, RotateCcw, Sparkles } from "lucide-react";
+import { AlertTriangle, FileText, History, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { PLATFORM_META, type PlatformId } from "@/lib/config";
 import type {
   ScriptDurationSec,
   ScriptTone,
   ShotItem,
 } from "@/lib/domain/script-generator";
-import { formatThbFromSatang } from "@/lib/domain/commission";
+import {
+  formatBpsPercent,
+  formatThbFromSatang,
+  formatThbPreciseFromSatang,
+} from "@/lib/domain/commission";
 import type {
   ProductSnapshotDto,
   ProjectPayload,
   ScriptVersionDto,
   StudioDraftState,
+  StudioProjectDto,
 } from "./types";
 
 export const INITIAL_STUDIO_DRAFT: StudioDraftState = {
@@ -63,24 +68,46 @@ export function patchStudioProject(projectId: string, body: Record<string, unkno
 
 export interface BriefContextSidebarProps {
   visibleOnMobile: boolean;
+  project?: StudioProjectDto;
   productSnapshot: ProductSnapshotDto;
   draft: StudioDraftState;
   busyAction: string | null;
   onPatchDraft: (patch: Partial<StudioDraftState>, autosave?: boolean) => void;
   onRegenerateTemplate: () => void;
-  onTryExternalAi: () => void;
+  onTryExternalAi?: () => void;
 }
 
 export function BriefContextSidebar({
   visibleOnMobile,
+  project,
   productSnapshot,
   draft,
   busyAction,
   onPatchDraft,
   onRegenerateTemplate,
-  onTryExternalAi,
 }: BriefContextSidebarProps) {
   const { tone, durationSec, handsOnNotes, evidence } = draft;
+
+  // Preserve exact 0 satang and fractional satang (e.g. 50049 -> 500.49 บาท) per T05!
+  const resolvedFixedCostSatang =
+    project?.fixedCostSatang !== undefined && project?.fixedCostSatang !== null
+      ? project.fixedCostSatang
+      : project?.budgetThb !== undefined && project?.budgetThb !== null
+        ? project.budgetThb * 100
+        : null;
+
+  const resolvedVarCostSatang =
+    project?.variableCostSatang !== undefined && project?.variableCostSatang !== null
+      ? project.variableCostSatang
+      : null;
+
+  const resolvedTargetOrders =
+    project?.targetOrders !== undefined && project?.targetOrders !== null
+      ? project.targetOrders
+      : null;
+
+  const displaySku = project?.selectedSkuId || project?.skuId || productSnapshot.skuId || "—";
+
   return (
     <aside className={`${visibleOnMobile ? "block" : "hidden lg:block"} lg:col-span-3 space-y-4`}>
       <div className="rounded-xl border border-[var(--pk-border)] bg-[var(--pk-surface)] p-4 space-y-3 text-xs">
@@ -93,19 +120,64 @@ export function BriefContextSidebar({
             </dd>
           </div>
           <div className="flex justify-between gap-2">
+            <dt className="text-[var(--pk-text-muted)]">รหัส SKU</dt>
+            <dd className="font-mono font-semibold text-right" data-testid="studio-sku-id">
+              {displaySku}
+            </dd>
+          </div>
+          <div className="flex justify-between gap-2">
             <dt className="text-[var(--pk-text-muted)]">ร้านค้า</dt>
-            <dd>{productSnapshot.shopName}</dd>
+            <dd className="text-right">{productSnapshot.shopName}</dd>
           </div>
           <div className="flex justify-between gap-2">
             <dt className="text-[var(--pk-text-muted)]">ราคา / ฐานคอมฯ</dt>
-            <dd className="tabular-nums font-semibold">
+            <dd className="tabular-nums font-semibold text-right">
               {formatThbFromSatang(productSnapshot.listPriceSatang)} /{" "}
               {formatThbFromSatang(productSnapshot.eligibleBaseSatang)}
             </dd>
           </div>
           <div className="flex justify-between gap-2">
-            <dt className="text-[var(--pk-text-muted)]">ตรวจล่าสุด</dt>
-            <dd className="font-mono">{productSnapshot.verifiedAt?.slice(0, 10)}</dd>
+            <dt className="text-[var(--pk-text-muted)]">เรตค่าคอมฯ</dt>
+            <dd className="tabular-nums font-semibold text-right">
+              {formatBpsPercent(productSnapshot.commissionBps)}
+            </dd>
+          </div>
+          <div className="flex justify-between gap-2 border-t border-[var(--pk-border)] pt-1.5">
+            <dt className="text-[var(--pk-text-muted)]">ต้นทุนคลิปคงที่ (F)</dt>
+            <dd
+              data-testid="studio-fixed-cost-value"
+              className="tabular-nums font-bold text-right text-[var(--pk-text)]"
+            >
+              {resolvedFixedCostSatang !== null
+                ? formatThbPreciseFromSatang(resolvedFixedCostSatang)
+                : "—"}
+            </dd>
+          </div>
+          {resolvedVarCostSatang !== null && (
+            <div className="flex justify-between gap-2">
+              <dt className="text-[var(--pk-text-muted)]">ต้นทุนผันแปร/ออเดอร์ (V)</dt>
+              <dd
+                data-testid="studio-var-cost-value"
+                className="tabular-nums font-semibold text-right"
+              >
+                {formatThbPreciseFromSatang(resolvedVarCostSatang)}
+              </dd>
+            </div>
+          )}
+          {resolvedTargetOrders !== null && (
+            <div className="flex justify-between gap-2">
+              <dt className="text-[var(--pk-text-muted)]">เป้ายอดขายที่จำลอง (N)</dt>
+              <dd
+                data-testid="studio-target-orders-value"
+                className="tabular-nums font-semibold text-right"
+              >
+                {resolvedTargetOrders.toLocaleString("th-TH")} ออเดอร์
+              </dd>
+            </div>
+          )}
+          <div className="flex justify-between gap-2">
+            <dt className="text-[var(--pk-text-muted)]">วันที่ข้อมูลอ้างอิง</dt>
+            <dd className="font-mono text-right">{productSnapshot.verifiedAt?.slice(0, 10) || "—"}</dd>
           </div>
         </dl>
       </div>
@@ -136,7 +208,7 @@ export function BriefContextSidebar({
                 key={sec}
                 type="button"
                 onClick={() => onPatchDraft({ durationSec: sec })}
-                className={`rounded-md py-1.5 font-bold cursor-pointer ${
+                className={`rounded-md py-1.5 font-bold cursor-pointer min-h-[38px] ${
                   durationSec === sec
                     ? "bg-[var(--pk-accent)] text-[var(--pk-on-accent)]"
                     : "bg-[var(--pk-surface-subtle)] text-[var(--pk-text-secondary)]"
@@ -166,20 +238,17 @@ export function BriefContextSidebar({
             type="button"
             disabled={busyAction === "regen"}
             onClick={onRegenerateTemplate}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--pk-accent)] hover:bg-[var(--pk-accent-hover)] px-3 py-2 font-semibold text-[var(--pk-on-accent)] cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--pk-accent)] hover:bg-[var(--pk-accent-hover)] px-3 py-2.5 font-semibold text-[var(--pk-on-accent)] cursor-pointer min-h-[44px]"
           >
             <RefreshCw className={`size-3.5 ${busyAction === "regen" ? "animate-spin" : ""}`} />
-            สร้างใหม่ด้วย Template ฟรี (รักษาช็อตล็อก)
+            สร้างใหม่ด้วย Template ภาษาไทยในเครื่อง (รักษาช็อตล็อก)
           </button>
-          <button
-            type="button"
-            disabled={busyAction === "ai"}
-            onClick={onTryExternalAi}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--pk-border)] px-3 py-2 font-semibold text-[var(--pk-text-secondary)] cursor-pointer"
-          >
-            <Sparkles className="size-3.5" />
-            เรียก AI Provider (ต้องเปิดสิทธิ์ก่อน)
-          </button>
+          <div className="rounded-lg border border-[var(--pk-border)] bg-[var(--pk-surface-subtle)]/60 px-2.5 py-2 text-[11px] text-[var(--pk-text-muted)] flex items-start gap-1.5">
+            <ShieldCheck className="size-3.5 text-[var(--pk-success)] shrink-0 mt-0.5" />
+            <span>
+              โหมดฟรีบนเครื่อง (฿0.00): ใช้ Template ภาษาไทยในเครื่องเท่านั้น ปิดการส่งข้อมูลไปยัง AI ภายนอก
+            </span>
+          </div>
         </div>
       </div>
 
@@ -273,7 +342,7 @@ export function ScriptEditorPane({
             type="button"
             data-testid={`version-btn-${v.versionNumber}`}
             onClick={() => onSelectVersion(v)}
-            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
+            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer min-h-[36px] ${
               v.id === activeVersionId
                 ? "bg-[var(--pk-accent)] text-[var(--pk-on-accent)]"
                 : "bg-[var(--pk-surface-subtle)] text-[var(--pk-text-secondary)] hover:text-[var(--pk-text)]"

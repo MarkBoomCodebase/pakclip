@@ -10,10 +10,19 @@ import {
   Sparkles,
   Trash2,
   PackageCheck,
+  AlertCircle,
+  ExternalLink,
+  RefreshCw,
+  X,
 } from "lucide-react";
 import { PLATFORM_META, type PlatformId } from "@/lib/config";
-import { AttachStatusBadge, SourceBadge } from "@/components/source-badge";
-import { formatBpsPercent, formatThbFromSatang, formatThbPreciseFromSatang } from "@/lib/domain/commission";
+import { AttachStatusBadge, ProductThumbnail, SourceBadge } from "@/components/source-badge";
+import { getSafeExternalProductUrl } from "@/lib/domain/url-resolver";
+import {
+  formatBpsPercent,
+  formatThbFromSatang,
+  formatThbPreciseFromSatang,
+} from "@/lib/domain/commission";
 
 const STAGES = [
   { key: "interested", label: "สนใจ" },
@@ -28,6 +37,8 @@ interface SavedItemDto {
   id: string;
   collectionId: string;
   productPk: string;
+  variantId?: string | null;
+  skuId?: string | null;
   stage: string;
   tags: string[];
   notes: string;
@@ -35,7 +46,14 @@ interface SavedItemDto {
   externalProductId: string;
   title: string;
   shopName: string;
+  categoryL1?: string;
   source: string;
+  importMethod?: string | null;
+  imageMediaId?: string | null;
+  imageUrl?: string | null;
+  sourceUrl?: string | null;
+  affiliateUrl?: string | null;
+  canonicalUrl?: string | null;
   minPriceSatang: number | null;
   maxCommissionBps: number | null;
   maxEstCommissionSatang: number | null;
@@ -50,6 +68,16 @@ interface CollectionDto {
   description: string;
 }
 
+interface ActionAlert {
+  messageTh: string;
+  retry?: () => void;
+}
+
+function buildProductDetailHref(platform: PlatformId, item: SavedItemDto): string {
+  const base = `/${platform}/products/${encodeURIComponent(item.productPk)}`;
+  return item.variantId ? `${base}?variantId=${encodeURIComponent(item.variantId)}` : base;
+}
+
 export function SavedBoard({ platform }: { platform: PlatformId }) {
   const router = useRouter();
   const [collections, setCollections] = useState<CollectionDto[]>([]);
@@ -58,14 +86,33 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [newFolderName, setNewFolderName] = useState("");
   const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [errorAlert, setErrorAlert] = useState<ActionAlert | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/saved?platform=${platform}`);
-      const json = (await res.json()) as { collections?: CollectionDto[]; items?: SavedItemDto[] };
+      const json = (await res.json().catch(() => ({}))) as {
+        collections?: CollectionDto[];
+        items?: SavedItemDto[];
+        messageTh?: string;
+      };
+      if (!res.ok) {
+        setErrorAlert({
+          messageTh: json.messageTh || `โหลดรายการที่บันทึกไม่สำเร็จ (HTTP ${res.status})`,
+          retry: () => void load(),
+        });
+        return;
+      }
+      setErrorAlert(null);
       setCollections(json.collections || []);
       setItems(json.items || []);
+    } catch {
+      setErrorAlert({
+        messageTh: "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อโหลดรายการที่บันทึกได้",
+        retry: () => void load(),
+      });
     } finally {
       setLoading(false);
     }
@@ -74,11 +121,33 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
   useEffect(() => {
     let active = true;
     fetch(`/api/saved?platform=${platform}`)
-      .then((r) => r.json() as Promise<{ collections?: CollectionDto[]; items?: SavedItemDto[] }>)
-      .then((json) => {
+      .then(async (r) => ({
+        ok: r.ok,
+        status: r.status,
+        json: (await r.json().catch(() => ({}))) as {
+          collections?: CollectionDto[];
+          items?: SavedItemDto[];
+          messageTh?: string;
+        },
+      }))
+      .then(({ ok, status, json }) => {
         if (!active) return;
+        if (!ok) {
+          setErrorAlert({
+            messageTh: json.messageTh || `โหลดรายการที่บันทึกไม่สำเร็จ (HTTP ${status})`,
+            retry: () => void load(),
+          });
+          return;
+        }
         setCollections(json.collections || []);
         setItems(json.items || []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setErrorAlert({
+          messageTh: "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อโหลดรายการที่บันทึกได้",
+          retry: () => void load(),
+        });
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -86,65 +155,182 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
     return () => {
       active = false;
     };
-  }, [platform]);
+  }, [platform, load]);
 
   const filteredItems =
     activeColId === "all" ? items : items.filter((i) => i.collectionId === activeColId);
 
-  const createFolder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newFolderName.trim()) return;
-    await fetch("/api/saved", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "create_collection", platform, name: newFolderName.trim() }),
-    });
-    setNewFolderName("");
-    load();
+  const createFolder = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = newFolderName.trim();
+    if (!trimmed) return;
+    setErrorAlert(null);
+    try {
+      const res = await fetch("/api/saved", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create_collection", platform, name: trimmed }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { messageTh?: string };
+      if (!res.ok) {
+        setErrorAlert({
+          messageTh: json.messageTh || `สร้างโฟลเดอร์ไม่สำเร็จ (HTTP ${res.status})`,
+          retry: () => void createFolder(),
+        });
+        return;
+      }
+      setNewFolderName("");
+      await load();
+    } catch {
+      setErrorAlert({
+        messageTh: "ไม่สามารถสร้างโฟลเดอร์ได้ในขณะนี้ ชื่อโฟลเดอร์ที่กรอกยังอยู่ครบ",
+        retry: () => void createFolder(),
+      });
+    }
   };
 
   const moveStage = async (itemId: string, stage: string) => {
-    await fetch("/api/saved", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ itemId, stage }),
-    });
-    load();
+    setErrorAlert(null);
+    try {
+      const res = await fetch("/api/saved", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ itemId, stage }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { messageTh?: string };
+      if (!res.ok) {
+        setErrorAlert({
+          messageTh: json.messageTh || `ย้ายขั้นตอนงานไม่สำเร็จ (HTTP ${res.status})`,
+          retry: () => void moveStage(itemId, stage),
+        });
+        return;
+      }
+      await load();
+    } catch {
+      setErrorAlert({
+        messageTh: "ไม่สามารถย้ายขั้นตอนงานได้ในขณะนี้",
+        retry: () => void moveStage(itemId, stage),
+      });
+    }
   };
 
   const toggleSample = async (item: SavedItemDto) => {
-    await fetch("/api/saved", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ itemId: item.id, hasSample: !item.hasSample }),
-    });
-    load();
+    setErrorAlert(null);
+    try {
+      const res = await fetch("/api/saved", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ itemId: item.id, hasSample: !item.hasSample }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { messageTh?: string };
+      if (!res.ok) {
+        setErrorAlert({
+          messageTh: json.messageTh || `อัปเดตสถานะตัวอย่างไม่สำเร็จ (HTTP ${res.status})`,
+          retry: () => void toggleSample(item),
+        });
+        return;
+      }
+      await load();
+    } catch {
+      setErrorAlert({
+        messageTh: "ไม่สามารถอัปเดตสถานะตัวอย่างได้ในขณะนี้",
+        retry: () => void toggleSample(item),
+      });
+    }
   };
 
   const bulkMove = async (stage: string) => {
     if (selectedIds.size === 0) return;
-    await fetch("/api/saved", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "bulk_move_stage",
-        platform,
-        itemIds: Array.from(selectedIds),
-        stage,
-      }),
-    });
-    setSelectedIds(new Set());
-    load();
+    setErrorAlert(null);
+    const ids = Array.from(selectedIds);
+    try {
+      const res = await fetch("/api/saved", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "bulk_move_stage",
+          platform,
+          itemIds: ids,
+          stage,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { messageTh?: string };
+      if (!res.ok) {
+        setErrorAlert({
+          messageTh: json.messageTh || `ย้ายหลายรายการไม่สำเร็จ (HTTP ${res.status})`,
+          retry: () => void bulkMove(stage),
+        });
+        return;
+      }
+      setSelectedIds(new Set());
+      await load();
+    } catch {
+      setErrorAlert({
+        messageTh: "ไม่สามารถย้ายหลายรายการได้ในขณะนี้ รายการที่เลือกยังคงอยู่",
+        retry: () => void bulkMove(stage),
+      });
+    }
   };
 
-  const createBrief = async (productPk: string) => {
-    const res = await fetch("/api/projects", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ platform, productPk, durationSec: 30, tone: "demo" }),
-    });
-    const j = (await res.json()) as { studioUrl?: string };
-    if (res.ok && j.studioUrl) router.push(j.studioUrl);
+  const deleteItem = async (itemId: string) => {
+    setErrorAlert(null);
+    try {
+      const res = await fetch(`/api/saved?itemId=${encodeURIComponent(itemId)}`, {
+        method: "DELETE",
+      });
+      const json = (await res.json().catch(() => ({}))) as { messageTh?: string };
+      if (!res.ok) {
+        setErrorAlert({
+          messageTh: json.messageTh || `ลบรายการไม่สำเร็จ (HTTP ${res.status})`,
+          retry: () => void deleteItem(itemId),
+        });
+        return;
+      }
+      await load();
+    } catch {
+      setErrorAlert({
+        messageTh: "ไม่สามารถลบรายการได้ในขณะนี้",
+        retry: () => void deleteItem(itemId),
+      });
+    }
+  };
+
+  const createBrief = async (item: SavedItemDto) => {
+    setBusyId(item.id);
+    setErrorAlert(null);
+    try {
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform,
+          productPk: item.productPk,
+          variantId: item.variantId || undefined,
+          skuId: item.skuId || undefined,
+          durationSec: 30,
+          tone: "demo",
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as {
+        studioUrl?: string;
+        messageTh?: string;
+      };
+      if (!res.ok || !j.studioUrl) {
+        setErrorAlert({
+          messageTh: j.messageTh || `สร้างบรีฟไม่สำเร็จ (HTTP ${res.status})`,
+          retry: () => void createBrief(item),
+        });
+        return;
+      }
+      router.push(j.studioUrl);
+    } catch {
+      setErrorAlert({
+        messageTh: "ไม่สามารถเชื่อมต่อเพื่อสร้างบรีฟได้ ข้อมูลรายการที่บันทึกยังอยู่ครบ",
+        retry: () => void createBrief(item),
+      });
+    } finally {
+      setBusyId(null);
+    }
   };
 
   return (
@@ -167,16 +353,48 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
             onChange={(e) => setNewFolderName(e.target.value)}
             placeholder="สร้างโฟลเดอร์ใหม่..."
             aria-label="ชื่อโฟลเดอร์ใหม่"
-            className="rounded-lg border border-[var(--pk-border-input)] bg-[var(--pk-surface)] px-3 py-1.5 text-xs"
+            className="rounded-lg border border-[var(--pk-border-input)] bg-[var(--pk-surface)] px-3 py-2 text-xs min-h-[44px]"
           />
           <button
             type="submit"
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--pk-accent)] px-3 py-1.5 text-xs font-semibold text-[var(--pk-on-accent)] cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--pk-accent)] px-3.5 py-2 text-xs font-semibold text-[var(--pk-on-accent)] cursor-pointer min-h-[44px]"
           >
             <FolderPlus className="size-3.5" /> เพิ่มโฟลเดอร์
           </button>
         </form>
       </div>
+
+      {errorAlert && (
+        <div
+          role="alert"
+          data-testid="saved-error-alert"
+          className="rounded-xl border border-[var(--pk-danger)]/40 bg-[var(--pk-danger-soft)] px-4 py-3 text-xs text-[var(--pk-danger)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertCircle className="size-4 shrink-0" />
+            <span>{errorAlert.messageTh}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {errorAlert.retry && (
+              <button
+                type="button"
+                onClick={errorAlert.retry}
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--pk-surface)] border border-[var(--pk-danger)]/40 px-2.5 py-1.5 font-semibold text-[var(--pk-danger)] cursor-pointer min-h-[36px]"
+              >
+                <RefreshCw className="size-3.5" /> ลองใหม่
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setErrorAlert(null)}
+              aria-label="ปิดข้อความแจ้งเตือน"
+              className="rounded p-1 hover:opacity-75 cursor-pointer"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Folder Tabs + Bulk Stage Move */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -184,7 +402,7 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
           <button
             type="button"
             onClick={() => setActiveColId("all")}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer min-h-[38px] ${
               activeColId === "all"
                 ? "bg-[var(--pk-accent)] text-[var(--pk-on-accent)]"
                 : "border border-[var(--pk-border)] bg-[var(--pk-surface)] text-[var(--pk-text-secondary)]"
@@ -197,7 +415,7 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
               key={c.id}
               type="button"
               onClick={() => setActiveColId(c.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer min-h-[38px] ${
                 activeColId === c.id
                   ? "bg-[var(--pk-accent)] text-[var(--pk-on-accent)]"
                   : "border border-[var(--pk-border)] bg-[var(--pk-surface)] text-[var(--pk-text-secondary)]"
@@ -215,9 +433,9 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
               aria-label="ย้ายหลายรายการไปขั้น"
               defaultValue=""
               onChange={(e) => {
-                if (e.target.value) bulkMove(e.target.value);
+                if (e.target.value) void bulkMove(e.target.value);
               }}
-              className="rounded-lg border border-[var(--pk-border-input)] bg-[var(--pk-surface)] px-2.5 py-1.5"
+              className="rounded-lg border border-[var(--pk-border-input)] bg-[var(--pk-surface)] px-2.5 py-1.5 min-h-[38px]"
             >
               <option value="">เลือกขั้นตอน...</option>
               {STAGES.map((s) => (
@@ -254,15 +472,22 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
                     ยังไม่มีรายการในขั้นนี้
                   </p>
                 ) : (
-                  stageItems.map((item) => (
+                  stageItems.map((item) => {
+                    const safeExternalUrl =
+                      getSafeExternalProductUrl(item.sourceUrl, platform) ??
+                      (item.source !== "DEMO"
+                        ? getSafeExternalProductUrl(item.canonicalUrl, platform)
+                        : null);
+                    return (
                     <article
                       key={item.id}
                       className="rounded-lg border border-[var(--pk-border)] bg-[var(--pk-surface)] p-2.5 shadow-xs space-y-2 text-xs"
                     >
                       <div className="flex items-start justify-between gap-1.5">
-                        <label className="flex items-start gap-1.5 min-w-0 cursor-pointer">
+                        <div className="flex items-start gap-2 min-w-0">
                           <input
                             type="checkbox"
+                            aria-label={`เลือก ${item.title}`}
                             checked={selectedIds.has(item.id)}
                             onChange={() =>
                               setSelectedIds((prev) => {
@@ -272,37 +497,46 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
                                 return next;
                               })
                             }
-                            className="mt-0.5 accent-[var(--pk-accent)]"
+                            className="mt-1 shrink-0 accent-[var(--pk-accent)] cursor-pointer"
+                          />
+                          <ProductThumbnail
+                            category={item.categoryL1 || "ทั่วไป"}
+                            title={item.title}
+                            imageUrl={item.imageUrl}
+                            size="sm"
                           />
                           <Link
-                            href={`/${platform}/products/${item.externalProductId}`}
-                            className="font-bold text-[var(--pk-text)] hover:text-[var(--pk-accent)] line-clamp-2"
+                            href={buildProductDetailHref(platform, item)}
+                            className="font-bold text-[var(--pk-text)] hover:text-[var(--pk-accent)] line-clamp-2 min-w-0"
                           >
                             {item.title}
                           </Link>
-                        </label>
+                        </div>
                         <button
                           type="button"
                           aria-label={`ลบ ${item.title}`}
-                          onClick={async () => {
-                            await fetch(`/api/saved?itemId=${encodeURIComponent(item.id)}`, { method: "DELETE" });
-                            load();
-                          }}
-                          className="text-[var(--pk-text-muted)] hover:text-[var(--pk-danger)] cursor-pointer"
+                          onClick={() => void deleteItem(item.id)}
+                          className="text-[var(--pk-text-muted)] hover:text-[var(--pk-danger)] cursor-pointer p-1 shrink-0"
                         >
                           <Trash2 className="size-3.5" />
                         </button>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1">
-                        <SourceBadge source={item.source} />
-                        <AttachStatusBadge status={item.attachStatus} />
+                        <SourceBadge source={item.source} importMethod={item.importMethod} />
+                        <AttachStatusBadge status={item.attachStatus} compact />
+                        {item.skuId && (
+                          <span className="rounded bg-[var(--pk-surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--pk-text-muted)]">
+                            SKU: {item.skuId}
+                          </span>
+                        )}
                       </div>
 
                       <div className="tabular-nums text-[11px] flex justify-between text-[var(--pk-text-secondary)]">
                         <span>{formatThbFromSatang(item.minPriceSatang)}</span>
                         <span className="font-bold text-[var(--pk-accent)]">
-                          {formatThbPreciseFromSatang(item.maxEstCommissionSatang)} ({formatBpsPercent(item.maxCommissionBps)})
+                          {formatThbPreciseFromSatang(item.maxEstCommissionSatang)} (
+                          {formatBpsPercent(item.maxCommissionBps)})
                         </span>
                       </div>
 
@@ -319,14 +553,16 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
                       )}
 
                       {item.notes && (
-                        <p className="text-[11px] text-[var(--pk-text-muted)] line-clamp-2">{item.notes}</p>
+                        <p className="text-[11px] text-[var(--pk-text-muted)] line-clamp-2">
+                          {item.notes}
+                        </p>
                       )}
 
-                      <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--pk-border)]">
+                      <div className="flex flex-wrap items-center justify-between gap-1 pt-1 border-t border-[var(--pk-border)]">
                         <button
                           type="button"
-                          onClick={() => toggleSample(item)}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                          onClick={() => void toggleSample(item)}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1.5 text-[10px] font-semibold cursor-pointer min-h-[32px] ${
                             item.hasSample
                               ? "bg-[var(--pk-success-soft)] text-[var(--pk-success)]"
                               : "bg-[var(--pk-surface-subtle)] text-[var(--pk-text-muted)]"
@@ -335,20 +571,36 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
                           <PackageCheck className="size-3" />
                           {item.hasSample ? "มีตัวอย่าง" : "ยังไม่มีตัวอย่าง"}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => createBrief(item.productPk)}
-                          className="inline-flex items-center gap-1 rounded bg-[var(--pk-accent)] px-2 py-1 text-[10px] font-semibold text-[var(--pk-on-accent)] cursor-pointer"
-                        >
-                          <Sparkles className="size-3" /> บรีฟ
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {safeExternalUrl && (
+                            <a
+                              href={safeExternalUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid={`saved-open-product-link-${item.productPk}`}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--pk-border)] bg-[var(--pk-surface-subtle)] px-2 py-1.5 text-[10px] font-semibold text-[var(--pk-accent)] hover:border-[var(--pk-accent)] min-h-[32px]"
+                            >
+                              <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
+                              เปิดสินค้า
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyId === item.id}
+                            onClick={() => void createBrief(item)}
+                            className="inline-flex items-center gap-1 rounded bg-[var(--pk-accent)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--pk-on-accent)] cursor-pointer disabled:opacity-50 min-h-[32px]"
+                          >
+                            <Sparkles className="size-3" />{" "}
+                            {busyId === item.id ? "กำลังสร้าง..." : "บรีฟ"}
+                          </button>
+                        </div>
                       </div>
 
                       <select
                         aria-label={`ย้ายขั้นของ ${item.title}`}
                         value={item.stage}
-                        onChange={(e) => moveStage(item.id, e.target.value)}
-                        className="w-full rounded border border-[var(--pk-border)] bg-[var(--pk-surface-subtle)] px-2 py-1 text-[11px]"
+                        onChange={(e) => void moveStage(item.id, e.target.value)}
+                        className="w-full rounded border border-[var(--pk-border)] bg-[var(--pk-surface-subtle)] px-2 py-1.5 text-[11px]"
                       >
                         {STAGES.map((st) => (
                           <option key={st.key} value={st.key}>
@@ -357,7 +609,8 @@ export function SavedBoard({ platform }: { platform: PlatformId }) {
                         ))}
                       </select>
                     </article>
-                  ))
+                    );
+                  })
                 )}
               </section>
             );

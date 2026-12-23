@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Lock } from "lucide-react";
 import type { PlatformId } from "@/lib/config";
 import type { ShotItem } from "@/lib/domain/script-generator";
 import {
@@ -107,7 +108,20 @@ export function StudioWorkspace({ platform, projectId }: { platform: PlatformId;
         if (res.ok) {
           const j = (await res.json()) as { savedAt: string };
           setSavedLabel(`บันทึกแล้ว (${new Date(j.savedAt).toLocaleTimeString("th-TH")})`);
+        } else {
+          const err = (await res.json().catch(() => ({}))) as { messageTh?: string };
+          setSavedLabel("บันทึกไม่สำเร็จ — ข้อความที่แก้ยังอยู่บนหน้าจอ");
+          setStatusBanner({
+            type: "warn",
+            text: err.messageTh || `บันทึกบรีฟไม่สำเร็จ (HTTP ${res.status}) กรุณากดบันทึกอีกครั้ง`,
+          });
         }
+      } catch {
+        setSavedLabel("บันทึกไม่สำเร็จ — ข้อความที่แก้ยังอยู่บนหน้าจอ");
+        setStatusBanner({
+          type: "warn",
+          text: "ไม่สามารถเชื่อมต่อเพื่อบันทึกได้ ข้อมูลที่แก้ไขยังคงอยู่บนหน้าจอ",
+        });
       } finally {
         setSaving(false);
       }
@@ -150,20 +164,36 @@ export function StudioWorkspace({ platform, projectId }: { platform: PlatformId;
       shots: ver.shots,
     });
     await postStudioBriefAction(projectId, { action: "rollback_version", targetVersionId: ver.id });
-    setStatusBanner({ type: "info", text: `สลับมาที่เวอร์ชัน v${ver.versionNumber}: ${ver.angleLabel}` });
+    setStatusBanner({
+      type: "info",
+      text: `สลับมาที่เวอร์ชัน v${ver.versionNumber}: ${ver.angleLabel}`,
+    });
   };
 
   const handleRegenerateTemplate = () =>
     runBusy("regen", async () => {
       await persistEdits();
       const { durationSec, tone } = latestDraftRef.current;
-      const res = await postStudioBriefAction(projectId, { action: "regenerate_template", durationSec, tone });
-      const json = (await res.json()) as { versionNumber?: number; preservedLockedCount?: number };
+      const res = await postStudioBriefAction(projectId, {
+        action: "regenerate_template",
+        durationSec,
+        tone,
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        versionNumber?: number;
+        preservedLockedCount?: number;
+        messageTh?: string;
+      };
       if (res.ok) {
         await loadProject();
         setStatusBanner({
           type: "ok",
-          text: `สร้างบรีฟใหม่เวอร์ชัน v${json.versionNumber} (${durationSec} วิ) สำเร็จ — รักษาช็อตที่ล็อกไว้ ${json.preservedLockedCount} ช็อต`,
+          text: `สร้างบรีฟใหม่เวอร์ชัน v${json.versionNumber} (${durationSec} วิ) ด้วย Template ภาษาไทยในเครื่องสำเร็จ — รักษาช็อตที่ล็อกไว้ ${json.preservedLockedCount ?? 0} ช็อต`,
+        });
+      } else {
+        setStatusBanner({
+          type: "warn",
+          text: json.messageTh || "ไม่สามารถสร้างเวอร์ชันใหม่ได้ในขณะนี้",
         });
       }
     });
@@ -177,21 +207,22 @@ export function StudioWorkspace({ platform, projectId }: { platform: PlatformId;
         shotId,
         styleHint,
       });
-      const json = (await res.json()) as { versionNumber?: number };
+      const json = (await res.json().catch(() => ({}))) as {
+        versionNumber?: number;
+        messageTh?: string;
+      };
       if (res.ok) {
         await loadProject();
         setStatusBanner({
           type: "ok",
-          text: `เขียนใหม่เฉพาะช็อตและบันทึกเป็นเวอร์ชัน v${json.versionNumber} แล้ว (ช็อตที่ล็อกไม่ถูกเปลี่ยน)`,
+          text: `เขียนใหม่เฉพาะช็อตด้วย Template ในเครื่องและบันทึกเป็นเวอร์ชัน v${json.versionNumber} แล้ว (ช็อตที่ล็อกไม่ถูกเปลี่ยน)`,
+        });
+      } else {
+        setStatusBanner({
+          type: "warn",
+          text: json.messageTh || "ไม่สามารถเขียนช็อตใหม่ได้ในขณะนี้",
         });
       }
-    });
-
-  const handleTryExternalAi = () =>
-    runBusy("ai", async () => {
-      const res = await postStudioBriefAction(projectId, { action: "ai_assist_request" });
-      const json = (await res.json()) as { messageTh?: string };
-      setStatusBanner({ type: res.ok ? "ok" : "warn", text: json.messageTh || "ตรวจสอบสิทธิ์ AI แล้ว" });
     });
 
   const handleExport = (format: StudioExportFormat) =>
@@ -211,12 +242,24 @@ export function StudioWorkspace({ platform, projectId }: { platform: PlatformId;
       );
     });
 
+  const handleAcknowledgePriceSync = async () => {
+    const res = await patchStudioProject(projectId, { acknowledgePriceSync: true });
+    if (res.ok) {
+      await loadProject();
+      setStatusBanner({
+        type: "info",
+        text: "รับทราบการเปลี่ยนแปลงราคา/เรตแล้ว — ช็อตที่ล็อกไว้และข้อความสคริปต์เดิมยังคงอยู่ครบ",
+      });
+    }
+  };
+
   if (loading || errorTh || !data) {
     return <StudioFallbackState loading={loading} errorTh={errorTh} platform={platform} />;
   }
 
   const { project, versions } = data;
   const totalShotDuration = draft.shots.length > 0 ? draft.shots[draft.shots.length - 1].endSec : 0;
+  const lockedCount = draft.shots.filter((s) => s.isLocked).length;
 
   return (
     <div className="mx-auto max-w-[1680px] px-3 sm:px-5 py-4 space-y-4">
@@ -235,22 +278,51 @@ export function StudioWorkspace({ platform, projectId }: { platform: PlatformId;
         onOpenTeleprompter={() => setTeleprompterOpen(true)}
         onExport={(fmt) => void handleExport(fmt)}
         onDismissBanner={() => setStatusBanner(null)}
-        onAcknowledgePriceSync={async () => { await patchStudioProject(projectId, { acknowledgePriceSync: true }); await loadProject(); }}
+        onAcknowledgePriceSync={() => void handleAcknowledgePriceSync()}
         onMobileStepChange={setMobileStep}
       />
+
+      {/* Explicit priceChangedNotice alert (Spec §07 & T08: notifies without altering locked scripts!) */}
+      {project.priceChangedNotice && (
+        <div
+          role="alert"
+          data-testid="studio-price-changed-notice"
+          className="rounded-xl border border-[var(--pk-warning)]/40 bg-[var(--pk-warning-soft)] p-3.5 text-xs text-[var(--pk-warning)] flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-bold">แจ้งเตือนข้อมูลสินค้าอัปเดตล่าสุด: {project.priceChangedNotice}</p>
+              <p className="text-[11px] opacity-90 flex items-center gap-1">
+                <Lock className="size-3 shrink-0" />
+                ระบบไม่แก้ไขบทพูดหรือช็อตที่ล็อกไว้โดยอัตโนมัติ (ล็อกอยู่ {lockedCount} ช็อต) กรุณาตรวจแก้เฉพาะบรรทัดที่อ้างถึงราคาหรือโปรโมชัน
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleAcknowledgePriceSync()}
+            className="rounded-lg bg-[var(--pk-surface)] px-3 py-2 font-semibold text-[var(--pk-text)] border border-[var(--pk-border)] cursor-pointer min-h-[38px]"
+          >
+            รับทราบและอัปเดตตัวเลขอ้างอิง
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <BriefContextSidebar
           visibleOnMobile={mobileStep === 1}
+          project={project}
           productSnapshot={project.productSnapshot}
           draft={draft}
           busyAction={busyAction}
           onPatchDraft={patchDraft}
           onRegenerateTemplate={() => void handleRegenerateTemplate()}
-          onTryExternalAi={() => void handleTryExternalAi()}
         />
 
-        <section className={`${mobileStep === 2 ? "block" : "hidden lg:block"} lg:col-span-5 space-y-4`}>
+        <section
+          className={`${mobileStep === 2 ? "block" : "hidden lg:block"} lg:col-span-5 space-y-4`}
+        >
           <ScriptEditorPane
             versions={versions}
             activeVersionId={draft.activeVersionId}
@@ -264,10 +336,17 @@ export function StudioWorkspace({ platform, projectId }: { platform: PlatformId;
             onUpdateShot={updateShot}
             onRewriteShot={(id, hint) => void handleRewriteShot(id, hint)}
           />
-          <ScriptCaptionsCard platform={platform} activeVersion={activeVersion} draft={draft} onPatchDraft={patchDraft} />
+          <ScriptCaptionsCard
+            platform={platform}
+            activeVersion={activeVersion}
+            draft={draft}
+            onPatchDraft={patchDraft}
+          />
         </section>
 
-        <aside className={`${mobileStep === 3 || mobileStep === 4 ? "block" : "hidden lg:block"} lg:col-span-4 space-y-4`}>
+        <aside
+          className={`${mobileStep === 3 || mobileStep === 4 ? "block" : "hidden lg:block"} lg:col-span-4 space-y-4`}
+        >
           <MediaUploadPane
             projectId={projectId}
             projectTitle={project.title}
@@ -279,12 +358,20 @@ export function StudioWorkspace({ platform, projectId }: { platform: PlatformId;
             onCoverCaptured={setCoverDataUrl}
             onStatusBanner={setStatusBanner}
           />
-          <ExportPackBar platform={platform} busyAction={busyAction} onExport={(fmt) => void handleExport(fmt)} />
+          <ExportPackBar
+            platform={platform}
+            busyAction={busyAction}
+            onExport={(fmt) => void handleExport(fmt)}
+          />
         </aside>
       </div>
 
       {teleprompterOpen && (
-        <TeleprompterModal projectTitle={project.title} shots={draft.shots} onClose={() => setTeleprompterOpen(false)} />
+        <TeleprompterModal
+          projectTitle={project.title}
+          shots={draft.shots}
+          onClose={() => setTeleprompterOpen(false)}
+        />
       )}
     </div>
   );

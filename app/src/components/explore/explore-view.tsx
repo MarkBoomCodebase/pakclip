@@ -11,12 +11,14 @@ import {
   Film,
   ArrowRight,
   Clock,
+  ExternalLink,
   Info,
 } from "lucide-react";
 import { isValidPlatform, PLATFORM_META, type PlatformId } from "@/lib/config";
 import { AppShell } from "@/components/app-shell";
 import { AttachStatusBadge, ProductThumbnail, SourceBadge } from "@/components/source-badge";
 import { formatBpsPercent, formatPriceRange, formatThbPreciseFromSatang } from "@/lib/domain/commission";
+import { getSafeExternalProductUrl } from "@/lib/domain/url-resolver";
 
 const PRESETS = [
   { id: "", label: "ทั้งหมดที่พร้อมถ่าย", desc: "สินค้าที่ปักได้และมีสต๊อกในขอบเขตปัจจุบัน" },
@@ -48,6 +50,12 @@ interface ExplorePayload {
     title: string;
     total_stock: number | null;
     attach_status: string;
+    source?: string;
+    imageMediaId?: string | null;
+    imageUrl?: string | null;
+    sourceUrl?: string | null;
+    affiliateUrl?: string | null;
+    canonicalUrl?: string | null;
     lastChangeAlert: { summaryTh: string; before: string; after: string } | null;
   }>;
   topProducts: Array<{
@@ -64,6 +72,11 @@ interface ExplorePayload {
     total_stock: number | null;
     attach_status: string;
     demo_shot_idea: string | null;
+    imageMediaId?: string | null;
+    imageUrl?: string | null;
+    sourceUrl?: string | null;
+    affiliateUrl?: string | null;
+    canonicalUrl?: string | null;
   }>;
   topShops: Array<{
     shop_id: string;
@@ -268,7 +281,11 @@ export function ExploreView() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {(data?.topProducts ?? []).map((p) => (
+            {(data?.topProducts ?? []).map((p) => {
+              const safeExternalUrl =
+                getSafeExternalProductUrl(p.sourceUrl, platform) ??
+                (p.source !== "DEMO" ? getSafeExternalProductUrl(p.canonicalUrl, platform) : null);
+              return (
               <article
                 key={p.id}
                 className="rounded-xl border border-[var(--pk-border)] bg-[var(--pk-bg)]/40 p-3 flex flex-col justify-between gap-2.5"
@@ -279,7 +296,12 @@ export function ExploreView() {
                     <AttachStatusBadge status={p.attach_status} />
                   </div>
                   <div className="flex items-center gap-2.5">
-                    <ProductThumbnail category={p.category_l1} title={p.title} size="sm" />
+                    <ProductThumbnail
+                      category={p.category_l1}
+                      title={p.title}
+                      imageUrl={p.imageUrl}
+                      size="sm"
+                    />
                     <div className="min-w-0">
                       <Link
                         href={`/${platform}/products/${p.external_product_id}`}
@@ -304,15 +326,30 @@ export function ExploreView() {
                     </p>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleQuickBrief(p.id)}
-                  className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-[var(--pk-accent)] hover:bg-[var(--pk-accent-hover)] py-2 text-xs font-semibold text-[var(--pk-on-accent)] cursor-pointer"
-                >
-                  <Sparkles className="size-3.5" /> สร้างบรีฟ
-                </button>
+                <div className="flex flex-col gap-1.5">
+                  {safeExternalUrl && (
+                    <a
+                      href={safeExternalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`explore-open-product-link-${p.id}`}
+                      className="w-full inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--pk-border)] bg-[var(--pk-surface)] py-1.5 text-xs font-semibold text-[var(--pk-accent)] hover:border-[var(--pk-accent)]"
+                    >
+                      <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                      เปิดสินค้า
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleQuickBrief(p.id)}
+                    className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-[var(--pk-accent)] hover:bg-[var(--pk-accent-hover)] py-2 text-xs font-semibold text-[var(--pk-on-accent)] cursor-pointer"
+                  >
+                    <Sparkles className="size-3.5" /> สร้างบรีฟ
+                  </button>
+                </div>
               </article>
-            ))}
+              );
+            })}
           </div>
         </section>
 
