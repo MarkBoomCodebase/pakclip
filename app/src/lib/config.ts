@@ -8,6 +8,7 @@ export const APP_CONFIG = {
   timezone: "Asia/Bangkok",
   referenceDateIso: "2026-12-23",
   supportedPlatforms: ["tiktok_shop", "shopee"] as const,
+  freeOfflineMode: true, // Free local mode: disables external OAuth/API/AI calls in import, calc & studio flows
   allowLiveExternalPublish: false, // Disabled in local preview/testing round per spec
   cloudflareFreeLimits: {
     d1RowsReadPerDay: 5_000_000,
@@ -47,7 +48,7 @@ export const PLATFORM_META: Record<
     label: "TikTok Shop",
     shortLabel: "TikTok",
     market: "TH",
-    allowedDomains: ["shop.tiktok.com", "www.tiktok.com", "tiktok.com"],
+    allowedDomains: ["shop.tiktok.com", "www.tiktok.com", "tiktok.com", "m.tiktok.com"],
     shortDomains: ["vt.tiktok.com", "vm.tiktok.com"],
     manualAttachSteps: [
       "เปิดแอป TikTok ด้วยบัญชีครีเอเตอร์ปลายทางที่เลือกไว้",
@@ -65,7 +66,7 @@ export const PLATFORM_META: Record<
     label: "Shopee",
     shortLabel: "Shopee",
     market: "TH",
-    allowedDomains: ["shopee.co.th", "www.shopee.co.th"],
+    allowedDomains: ["shopee.co.th", "www.shopee.co.th", "mall.shopee.co.th"],
     shortDomains: ["s.shopee.co.th", "shp.ee"],
     manualAttachSteps: [
       "เปิดแอป Shopee ด้วยบัญชี Affiliate / Shopee Video ปลายทางที่ลงทะเบียนไว้",

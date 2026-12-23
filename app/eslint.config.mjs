@@ -13,6 +13,7 @@ const eslintConfig = defineConfig([
     ".wrangler/**",
     "out/**",
     "build/**",
+    "public/ocr/**",
     "next-env.d.ts",
     "cloudflare-env.d.ts",
   ]),

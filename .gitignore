@@ -38,6 +38,9 @@ app/data/
 *.db-shm
 *.sqlite*
 
+# Local OCR WASM & traineddata binaries (reproduced deterministically via `npm run prepare:ocr`)
+app/public/ocr/
+
 # Environment & secret files (always allow .env.example templates)
 .env
 .env.local
