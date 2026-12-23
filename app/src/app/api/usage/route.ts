@@ -11,6 +11,11 @@ import {
 import { seedBenchmarkRows } from "@/server/db/seed";
 import { APP_CONFIG } from "@/lib/config";
 import { randomToken } from "@/server/crypto";
+import {
+  getFreeLocalModeSummary,
+  isExternalAiAllowed,
+  isFreeLocalMode,
+} from "@/server/providers/capability";
 
 export async function GET(request: Request) {
   const auth = await requireAuth();
@@ -21,6 +26,8 @@ export async function GET(request: Request) {
 
   const db = await getDb();
   const runtimeMode: "d1" | "sqlite" = db.driver === "d1" ? "d1" : "sqlite";
+  const freeOfflineMode = isFreeLocalMode();
+  const localMode = getFreeLocalModeSummary();
 
   if (downloadBackup) {
     // Safe snapshot dump via workspace-scoped JSON backup (never touches disk, never leaks other workspaces' rows or encrypted tokens!)
@@ -34,6 +41,11 @@ export async function GET(request: Request) {
       "shots",
       "calendar_entries",
       "performance_reports",
+      "import_batches",
+      "import_drafts",
+      "import_mapping_presets",
+      "product_price_history",
+      "calculator_scenarios",
     ] as const;
     const backupTables: Record<string, unknown[]> = {};
     for (const tbl of tables) {
@@ -46,7 +58,8 @@ export async function GET(request: Request) {
       exportedAt: nowIso(),
       workspaceId: auth.session.workspaceId,
       runtimeMode,
-      format: "pakclip-workspace-backup-v1",
+      freeOfflineMode,
+      format: "pakclip-workspace-backup-v2",
       noteTh: "ไม่รวม OAuth token หรือข้อมูลลับ และแยกเฉพาะข้อมูลของ Workspace นี้เท่านั้น",
       tables: backupTables,
     };
@@ -110,11 +123,14 @@ export async function GET(request: Request) {
 
   return NextResponse.json({
     runtimeMode,
+    freeOfflineMode,
+    localMode,
     costGuard,
     freePlanLimits: APP_CONFIG.cloudflareFreeLimits,
     workspaceSettings: {
-      aiEnabled: Boolean(ws?.ai_enabled),
-      aiDailyBudgetSatang: ws?.ai_daily_budget_satang ?? 5000,
+      aiEnabled: freeOfflineMode ? false : Boolean(ws?.ai_enabled),
+      aiDailyBudgetSatang: freeOfflineMode ? 0 : ws?.ai_daily_budget_satang ?? 5000,
+      aiBlockedByFreeMode: freeOfflineMode,
       backgroundJobsPaused: Boolean(ws?.background_jobs_paused),
       retentionDays: ws?.retention_days ?? 30,
     },
@@ -150,6 +166,7 @@ export async function POST(request: Request) {
   const d = parsed.data;
   const db = await getDb();
   const runtimeMode: "d1" | "sqlite" = db.driver === "d1" ? "d1" : "sqlite";
+  const freeOfflineMode = isFreeLocalMode();
   const ts = nowIso();
 
   if (d.action === "toggle_pause_jobs") {
@@ -171,10 +188,28 @@ export async function POST(request: Request) {
         ? "หยุดงานพื้นหลังที่ไม่จำเป็นเฉพาะ Workspace นี้แล้ว (ยังคงถอนสิทธิ์และลบข้อมูลได้ตลอด)"
         : "เปิดการทำงานของงานพื้นหลังอีกครั้ง",
     });
-    return NextResponse.json({ ok: true, runtimeMode, backgroundJobsPaused: Boolean(paused) });
+    return NextResponse.json({
+      ok: true,
+      runtimeMode,
+      freeOfflineMode,
+      backgroundJobsPaused: Boolean(paused),
+    });
   }
 
   if (d.action === "update_ai_settings") {
+    if (d.aiEnabled && !isExternalAiAllowed()) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "EXTERNAL_AI_DISABLED_IN_FREE_MODE",
+          freeOfflineMode: true,
+          messageTh:
+            "โหมดใช้งานฟรีบนเครื่องปิดการส่งข้อมูลไปยัง AI ภายนอกเพื่อรักษาค่าใช้จ่าย 0 บาท (ใช้เทมเพลตภาษาไทยในเครื่องของ Studio ได้เต็มรูปแบบ)",
+        },
+        { status: 403 }
+      );
+    }
+
     const aiEnabled = d.aiEnabled ? 1 : 0;
     const budgetSatang =
       d.aiDailyBudgetBaht !== undefined ? Math.round(d.aiDailyBudgetBaht * 100) : 5000;
@@ -200,6 +235,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       runtimeMode,
+      freeOfflineMode,
       aiEnabled: Boolean(aiEnabled),
       aiDailyBudgetSatang: budgetSatang,
     });
@@ -217,7 +253,7 @@ export async function POST(request: Request) {
       platform: targetPlatform,
       summaryTh: `สร้างชุดทดสอบ Demo 10,000 แถว (${targetPlatform}) สำเร็จใน ${result.durationMs} ms`,
     });
-    return NextResponse.json({ ok: true, runtimeMode, ...result });
+    return NextResponse.json({ ok: true, runtimeMode, freeOfflineMode, ...result });
   }
 
   // simulate_quota_pressure (for Test Case #18 verification without consuming actual Cloudflare billing!)
@@ -247,6 +283,7 @@ export async function POST(request: Request) {
   return NextResponse.json({
     ok: true,
     runtimeMode,
+    freeOfflineMode,
     costGuard: await getCostGuardStatus(auth.session.workspaceId),
   });
 }

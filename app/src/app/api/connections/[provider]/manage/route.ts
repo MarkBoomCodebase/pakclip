@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireAuth } from "@/server/auth/session";
 import { getDb, nowIso, writeAuditEvent } from "@/server/db/client";
 import { randomToken } from "@/server/crypto";
+import { isFreeLocalMode } from "@/server/providers/capability";
 
 const manageSchema = z.object({
   connectionId: z.string().min(1),
@@ -45,6 +46,7 @@ export async function POST(request: Request) {
   }
 
   const ts = nowIso();
+  const freeOfflineMode = isFreeLocalMode();
 
   if (parsed.data.action === "revoke" || parsed.data.action === "disconnect") {
     const newStatus = parsed.data.action === "revoke" ? "revoked" : "disconnected";
@@ -105,6 +107,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       ok: true,
+      freeOfflineMode,
       status: newStatus,
       messageTh: "ถอนสิทธิ์และหยุดงานค้างพร้อมลบสำเนาชั่วคราวตามนโยบายเรียบร้อยแล้ว",
     });
@@ -113,8 +116,14 @@ export async function POST(request: Request) {
   if (parsed.data.action === "reconnect_demo") {
     if (conn.mode !== "DEMO") {
       return NextResponse.json(
-        { error: "LIVE_RECONNECT_REQUIRES_OAUTH", messageTh: "บัญชีโหมด Live ต้องเชื่อมต่อผ่าน OAuth ทางการเท่านั้น" },
-        { status: 400 }
+        {
+          error: freeOfflineMode ? "EXTERNAL_OAUTH_DISABLED_IN_FREE_MODE" : "LIVE_RECONNECT_REQUIRES_OAUTH",
+          freeOfflineMode,
+          messageTh: freeOfflineMode
+            ? "โหมดใช้งานฟรีบนเครื่องปิดการเชื่อมต่อบัญชี LIVE ภายนอก (คงข้อมูลบัญชีเดิมไว้ไม่ลบ)"
+            : "บัญชีโหมด Live ต้องเชื่อมต่อผ่าน OAuth ทางการเท่านั้น",
+        },
+        { status: freeOfflineMode ? 403 : 400 }
       );
     }
     const isSearchOnly = conn.id === "conn_tt_search_only";
@@ -154,7 +163,11 @@ export async function POST(request: Request) {
       summaryTh: `เปิดใช้งานบัญชีทดสอบ ${conn.account_display_name} อีกครั้ง`,
     });
 
-    return NextResponse.json({ ok: true, messageTh: "เปิดใช้งานบัญชีทดสอบอีกครั้งแล้ว" });
+    return NextResponse.json({
+      ok: true,
+      freeOfflineMode,
+      messageTh: "เปิดใช้งานบัญชีทดสอบอีกครั้งแล้ว",
+    });
   }
 
   const del = await db.run(
@@ -177,6 +190,7 @@ export async function POST(request: Request) {
 
   return NextResponse.json({
     ok: true,
+    freeOfflineMode,
     deletedCount: del.changes,
     messageTh: `ลบสำเนาข้อมูลชั่วคราว ${del.changes} รายการเรียบร้อยแล้ว`,
   });

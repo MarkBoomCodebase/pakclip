@@ -1,5 +1,138 @@
-// Embedded DDL for automatic local SQLite migration (mirrors migrations/0001_init.sql + 0002_media_chunks.sql)
+// Embedded DDL for automatic local SQLite migration
+// Mirrors migrations/0001_init.sql + 0002_media_chunks.sql + 0003_free_4_systems.sql + 0004_product_images.sql.
 // Production Cloudflare D1 applies migrations via `wrangler d1 migrations apply`.
+
+export const EMBEDDED_0003_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS import_batches (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL,
+  platform TEXT NOT NULL CHECK (platform IN ('tiktok_shop', 'shopee')),
+  import_method TEXT NOT NULL,
+  file_name TEXT,
+  revision_hash TEXT NOT NULL,
+  total_rows INTEGER NOT NULL DEFAULT 0,
+  added_products INTEGER NOT NULL DEFAULT 0,
+  updated_products INTEGER NOT NULL DEFAULT 0,
+  added_skus INTEGER NOT NULL DEFAULT 0,
+  updated_skus INTEGER NOT NULL DEFAULT 0,
+  skipped_identical INTEGER NOT NULL DEFAULT 0,
+  failed_rows INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'committed',
+  error_summary_json TEXT,
+  observed_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS import_drafts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL,
+  platform TEXT NOT NULL CHECK (platform IN ('tiktok_shop', 'shopee')),
+  title TEXT,
+  revision TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS import_mapping_presets (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL CHECK (platform IN ('tiktok_shop', 'shopee')),
+  name TEXT NOT NULL,
+  mapping_json TEXT NOT NULL,
+  unit_mode TEXT NOT NULL DEFAULT 'percent',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS product_price_history (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  product_pk TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  variant_pk TEXT,
+  batch_id TEXT,
+  field_name TEXT NOT NULL,
+  old_value TEXT,
+  new_value TEXT,
+  import_method TEXT NOT NULL,
+  observed_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS calculator_scenarios (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL,
+  product_pk TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  variant_pk TEXT,
+  name TEXT NOT NULL,
+  inputs_json TEXT NOT NULL,
+  assumptions_json TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`;
+
+export const EMBEDDED_0003_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_products_scope_acct_ext
+  ON products(workspace_id, platform, account_id, external_product_id);
+CREATE INDEX IF NOT EXISTS idx_products_scope_acct_src_ext
+  ON products(workspace_id, platform, account_id, source, external_product_id);
+CREATE INDEX IF NOT EXISTS idx_products_scope_updated
+  ON products(workspace_id, platform, account_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_products_scope_platform_comm
+  ON products(workspace_id, platform, max_est_commission_satang DESC);
+
+CREATE INDEX IF NOT EXISTS idx_variants_product_filter
+  ON variants(product_pk, can_attach, stock, list_price_satang, commission_bps);
+CREATE INDEX IF NOT EXISTS idx_variants_scope_acct_sku
+  ON variants(workspace_id, platform, account_id, sku_id);
+
+CREATE INDEX IF NOT EXISTS idx_import_batches_ws_platform
+  ON import_batches(workspace_id, platform, account_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_import_batches_rev
+  ON import_batches(workspace_id, platform, account_id, revision_hash);
+
+CREATE INDEX IF NOT EXISTS idx_import_drafts_ws_platform
+  ON import_drafts(workspace_id, platform, account_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_import_presets_ws_platform
+  ON import_mapping_presets(workspace_id, platform, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_price_history_product
+  ON product_price_history(workspace_id, product_pk, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_price_history_batch
+  ON product_price_history(batch_id);
+
+CREATE INDEX IF NOT EXISTS idx_calc_scenarios_ws_product
+  ON calculator_scenarios(workspace_id, product_pk, account_id, updated_at DESC);
+`;
+
+export const EMBEDDED_0004_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS product_images (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  product_pk TEXT,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  rights_confirmed INTEGER NOT NULL DEFAULT 1,
+  rights_type TEXT NOT NULL DEFAULT 'user_cropped',
+  data BLOB NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+
+export const EMBEDDED_0004_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_product_images_ws_product
+  ON product_images(workspace_id, product_pk);
+`;
 
 export const EMBEDDED_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS users (
@@ -139,6 +272,15 @@ CREATE TABLE IF NOT EXISTS products (
   version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  import_method TEXT,
+  source_url TEXT,
+  affiliate_url TEXT,
+  provenance_json TEXT,
+  sales_count_text TEXT,
+  min_commission_satang INTEGER,
+  max_commission_satang INTEGER,
+  image_media_id TEXT,
+  image_rights_note TEXT,
   UNIQUE(workspace_id, platform, account_id, source, external_product_id)
 );
 CREATE INDEX IF NOT EXISTS idx_products_scope_cat ON products(workspace_id, platform, account_id, category_l1);
@@ -168,6 +310,8 @@ CREATE TABLE IF NOT EXISTS variants (
   observed_at TEXT NOT NULL,
   data_as_of TEXT NOT NULL,
   version INTEGER NOT NULL DEFAULT 1,
+  provenance_json TEXT,
+  is_product_level INTEGER NOT NULL DEFAULT 0,
   UNIQUE(product_pk, sku_id)
 );
 CREATE INDEX IF NOT EXISTS idx_variants_product ON variants(product_pk);
@@ -286,7 +430,12 @@ CREATE TABLE IF NOT EXISTS creative_projects (
   stale_diff_json TEXT,
   version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  fixed_cost_satang INTEGER,
+  variable_cost_satang INTEGER,
+  target_orders INTEGER,
+  selected_sku_id TEXT,
+  price_changed_notice TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_projects_ws_platform ON creative_projects(workspace_id, platform, updated_at DESC);
 
@@ -539,4 +688,8 @@ CREATE TABLE IF NOT EXISTS background_jobs (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_bg_jobs_status_next ON background_jobs(status, next_run_at);
+${EMBEDDED_0003_TABLES_SQL}
+${EMBEDDED_0003_INDEXES_SQL}
+${EMBEDDED_0004_TABLES_SQL}
+${EMBEDDED_0004_INDEXES_SQL}
 `;

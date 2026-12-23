@@ -2,13 +2,16 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { isValidPlatform } from "@/lib/config";
 import { requireAuth } from "@/server/auth/session";
-import { searchLocalCatalog } from "@/server/providers/adapters";
+import { searchLocalCatalog } from "@/server/providers/catalog-query";
 
 const searchSchema = z.object({
   platform: z.enum(["tiktok_shop", "shopee"]),
-  accountId: z.string().optional(),
-  source: z.string().optional(),
+  accountId: z.string().max(120).optional(),
+  defaultToActiveAccount: z.boolean().optional(),
+  source: z.string().max(40).optional(),
+  importMethod: z.string().max(40).optional(),
   query: z.string().max(200).optional(),
+  skuQuery: z.string().max(120).optional(),
   category: z.string().max(100).optional(),
   minPriceBaht: z.number().nonnegative().optional(),
   maxPriceBaht: z.number().nonnegative().optional(),
@@ -53,13 +56,18 @@ export async function POST(request: Request) {
       workspaceId: auth.session.workspaceId,
       platform: d.platform,
       accountId: d.accountId || undefined,
+      defaultToActiveAccount: d.defaultToActiveAccount,
       source: d.source || undefined,
+      importMethod: d.importMethod || undefined,
       query: d.query,
+      skuQuery: d.skuQuery,
       category: d.category,
       minPriceSatang: d.minPriceBaht !== undefined ? Math.round(d.minPriceBaht * 100) : undefined,
       maxPriceSatang: d.maxPriceBaht !== undefined ? Math.round(d.maxPriceBaht * 100) : undefined,
-      minCommissionBps: d.minCommissionPct !== undefined ? Math.round(d.minCommissionPct * 100) : undefined,
-      maxCommissionBps: d.maxCommissionPct !== undefined ? Math.round(d.maxCommissionPct * 100) : undefined,
+      minCommissionBps:
+        d.minCommissionPct !== undefined ? Math.round(d.minCommissionPct * 100) : undefined,
+      maxCommissionBps:
+        d.maxCommissionPct !== undefined ? Math.round(d.maxCommissionPct * 100) : undefined,
       minCommissionSatang:
         d.minCommissionBaht !== undefined ? Math.round(d.minCommissionBaht * 100) : undefined,
       inStockOnly: d.inStockOnly,

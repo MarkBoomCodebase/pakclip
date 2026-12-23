@@ -15,7 +15,10 @@ export async function GET(
   const { id } = await context.params;
   const db = await getDb();
 
-  const project = await db.get<Record<string, unknown>>(`SELECT * FROM creative_projects WHERE id = ?`, id);
+  const project = await db.get<Record<string, unknown>>(
+    `SELECT * FROM creative_projects WHERE id = ?`,
+    id
+  );
   if (!project) {
     return NextResponse.json({ error: "NOT_FOUND", messageTh: "ไม่พบงานบรีฟนี้" }, { status: 404 });
   }
@@ -88,6 +91,25 @@ export async function GET(
       liveVariant.stock !== snapshot.stock ||
       liveVariant.commission_bps !== snapshot.commissionBps);
 
+  // Preserve exact satang (0 and 50049) without corrupting legacy pre-0003 budget_thb rows!
+  const fixedCostSatang =
+    project.fixed_cost_satang !== null && project.fixed_cost_satang !== undefined
+      ? Number(project.fixed_cost_satang)
+      : Number(project.budget_thb) * 100;
+  const variableCostSatang =
+    project.variable_cost_satang !== null && project.variable_cost_satang !== undefined
+      ? Number(project.variable_cost_satang)
+      : 0;
+  const targetOrders =
+    project.target_orders !== null && project.target_orders !== undefined
+      ? Number(project.target_orders)
+      : null;
+  const selectedSkuId = project.selected_sku_id
+    ? String(project.selected_sku_id)
+    : project.sku_id
+      ? String(project.sku_id)
+      : null;
+
   await recordUsage(auth.session.workspaceId, {
     rowsRead: 1 + versions.length + mediaAssets.length + publications.length,
   });
@@ -102,6 +124,7 @@ export async function GET(
       variantId: project.variant_id ? String(project.variant_id) : null,
       externalProductId: String(project.external_product_id),
       skuId: project.sku_id ? String(project.sku_id) : null,
+      selectedSkuId,
       source: String(project.source),
       title: String(project.title),
       goal: String(project.goal),
@@ -110,16 +133,24 @@ export async function GET(
       tone: String(project.tone),
       durationSec: Number(project.duration_sec),
       budgetThb: Number(project.budget_thb),
+      fixedCostSatang,
+      variableCostSatang,
+      targetOrders,
+      priceChangedNotice: project.price_changed_notice ? String(project.price_changed_notice) : null,
       equipment: String(project.equipment),
       handsOnNotes: String(project.hands_on_notes),
       evidence: JSON.parse(String(project.selected_evidence_json || "[]")),
       productSnapshot: snapshot,
       liveVariant: liveVariant
         ? {
-            listPriceSatang: liveVariant.list_price_satang === null ? null : Number(liveVariant.list_price_satang),
+            listPriceSatang:
+              liveVariant.list_price_satang === null ? null : Number(liveVariant.list_price_satang),
             eligibleBaseSatang:
-              liveVariant.eligible_base_satang === null ? null : Number(liveVariant.eligible_base_satang),
-            commissionBps: liveVariant.commission_bps === null ? null : Number(liveVariant.commission_bps),
+              liveVariant.eligible_base_satang === null
+                ? null
+                : Number(liveVariant.eligible_base_satang),
+            commissionBps:
+              liveVariant.commission_bps === null ? null : Number(liveVariant.commission_bps),
             stock: liveVariant.stock === null ? null : Number(liveVariant.stock),
             canAttach: String(liveVariant.can_attach),
             observedAt: String(liveVariant.observed_at),
@@ -189,7 +220,12 @@ const patchProjectSchema = z.object({
   spokenStyle: z.string().max(200).optional(),
   tone: z.enum(["honest", "demo", "review", "faceless"]).optional(),
   durationSec: z.union([z.literal(15), z.literal(30), z.literal(45), z.literal(60)]).optional(),
-  budgetThb: z.number().int().min(0).optional(),
+  budgetThb: z.number().finite().min(0).max(1_000_000).optional(),
+  fixedCostSatang: z.number().finite().int().min(0).max(100_000_000).optional(),
+  variableCostSatang: z.number().finite().int().min(0).max(100_000_000).optional(),
+  targetOrders: z.number().finite().int().min(0).max(1_000_000).nullable().optional(),
+  selectedSkuId: z.string().max(120).nullable().optional(),
+  priceChangedNotice: z.string().max(500).nullable().optional(),
   equipment: z.string().max(200).optional(),
   handsOnNotes: z.string().max(2000).optional(),
   evidence: z.array(z.record(z.string(), z.unknown())).optional(),
@@ -235,7 +271,10 @@ export async function PATCH(
 
   const { id } = await context.params;
   const db = await getDb();
-  const project = await db.get<Record<string, unknown>>(`SELECT * FROM creative_projects WHERE id = ?`, id);
+  const project = await db.get<Record<string, unknown>>(
+    `SELECT * FROM creative_projects WHERE id = ?`,
+    id
+  );
 
   if (!project) {
     return NextResponse.json({ error: "NOT_FOUND", messageTh: "ไม่พบงานบรีฟนี้" }, { status: 404 });
@@ -243,13 +282,53 @@ export async function PATCH(
   const forbidden = assertWorkspaceOwnership(auth.session, String(project.workspace_id));
   if (forbidden) return forbidden;
 
-  const body = await request.json();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "INVALID_JSON", messageTh: "ข้อมูลไม่ถูกต้อง" }, { status: 400 });
+  }
+
   const parsed = patchProjectSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "VALIDATION_ERROR", messageTh: "ข้อมูลอัปเดตงานไม่ถูกต้อง" }, { status: 400 });
+    return NextResponse.json(
+      {
+        error: "VALIDATION_ERROR",
+        messageTh: parsed.error.issues[0]?.message || "ข้อมูลอัปเดตงานไม่ถูกต้อง",
+      },
+      { status: 422 }
+    );
   }
 
   const d = parsed.data;
+
+  // Validate selectedSkuId if changed
+  if (d.selectedSkuId !== undefined && d.selectedSkuId !== null) {
+    const skuExists = await db.get<{ id: string }>(
+      `SELECT id FROM variants WHERE product_pk = ? AND sku_id = ? AND workspace_id = ?`,
+      String(project.product_pk),
+      d.selectedSkuId,
+      auth.session.workspaceId
+    );
+    if (!skuExists) {
+      return NextResponse.json(
+        { error: "INVALID_SKU", messageTh: "รหัส SKU ที่เลือกไม่ตรงกับสินค้าของงานบรีฟนี้" },
+        { status: 422 }
+      );
+    }
+  }
+
+  // Resolve exact satang cost updates without corrupting 0 or existing legacy budget_thb
+  const hasFixedCostUpdate = d.fixedCostSatang !== undefined || d.budgetThb !== undefined;
+  const resolvedFixedCostSatang =
+    d.fixedCostSatang !== undefined
+      ? d.fixedCostSatang
+      : d.budgetThb !== undefined
+        ? Math.round(d.budgetThb * 100)
+        : null;
+  const resolvedBudgetThb =
+    resolvedFixedCostSatang !== null ? Math.round(resolvedFixedCostSatang / 100) : null;
+
   const ts = nowIso();
   const nextVersion = Number(project.version) + 1;
   const stmts: DbStatement[] = [
@@ -261,7 +340,12 @@ export async function PATCH(
               spoken_style = COALESCE(?, spoken_style),
               tone = COALESCE(?, tone),
               duration_sec = COALESCE(?, duration_sec),
-              budget_thb = COALESCE(?, budget_thb),
+              budget_thb = CASE WHEN ? = 1 THEN ? ELSE budget_thb END,
+              fixed_cost_satang = CASE WHEN ? = 1 THEN ? ELSE fixed_cost_satang END,
+              variable_cost_satang = CASE WHEN ? = 1 THEN ? ELSE variable_cost_satang END,
+              target_orders = CASE WHEN ? = 1 THEN ? ELSE target_orders END,
+              selected_sku_id = CASE WHEN ? = 1 THEN ? ELSE selected_sku_id END,
+              price_changed_notice = CASE WHEN ? = 1 THEN ? ELSE price_changed_notice END,
               equipment = COALESCE(?, equipment),
               hands_on_notes = COALESCE(?, hands_on_notes),
               selected_evidence_json = COALESCE(?, selected_evidence_json),
@@ -281,7 +365,18 @@ export async function PATCH(
         d.spokenStyle ?? null,
         d.tone ?? null,
         d.durationSec ?? null,
-        d.budgetThb ?? null,
+        hasFixedCostUpdate ? 1 : 0,
+        resolvedBudgetThb,
+        hasFixedCostUpdate ? 1 : 0,
+        resolvedFixedCostSatang,
+        d.variableCostSatang !== undefined ? 1 : 0,
+        d.variableCostSatang ?? null,
+        d.targetOrders !== undefined ? 1 : 0,
+        d.targetOrders ?? null,
+        d.selectedSkuId !== undefined ? 1 : 0,
+        d.selectedSkuId ?? null,
+        d.priceChangedNotice !== undefined ? 1 : 0,
+        d.priceChangedNotice ?? null,
         d.equipment ?? null,
         d.handsOnNotes ?? null,
         d.evidence ? JSON.stringify(d.evidence) : null,
@@ -327,7 +422,9 @@ export async function PATCH(
       snap.canAttach = liveVar.can_attach;
       snap.verifiedAt = ts;
       stmts.push({
-        sql: `UPDATE creative_projects SET product_snapshot_json = ?, price_stale_flag = 0, updated_at = ? WHERE id = ?`,
+        sql: `UPDATE creative_projects
+              SET product_snapshot_json = ?, price_stale_flag = 0, price_changed_notice = NULL, updated_at = ?
+              WHERE id = ?`,
         params: [JSON.stringify(snap), ts, id],
       });
     }
@@ -336,7 +433,10 @@ export async function PATCH(
   const targetVersionId = d.scriptVersionId || String(project.active_script_version_id || "");
   if (
     targetVersionId &&
-    (d.shots || d.captionShort !== undefined || d.captionLong !== undefined || d.productAnchorTitle !== undefined)
+    (d.shots ||
+      d.captionShort !== undefined ||
+      d.captionLong !== undefined ||
+      d.productAnchorTitle !== undefined)
   ) {
     const existingSv = await db.get<{ caption_long: string; product_anchor_title: string }>(
       `SELECT caption_long, product_anchor_title FROM script_versions WHERE id = ? AND project_id = ?`,
@@ -404,7 +504,9 @@ export async function PATCH(
         finalAnchor,
         d.handsOnNotes ?? String(project.hands_on_notes || "")
       );
-      const voiceover = currentShots.map((s) => `[${s.startSec}-${s.endSec}s] ${s.spokenLine}`).join("\n");
+      const voiceover = currentShots
+        .map((s) => `[${s.startSec}-${s.endSec}s] ${s.spokenLine}`)
+        .join("\n");
 
       stmts.push({
         sql: `UPDATE script_versions SET
@@ -430,5 +532,15 @@ export async function PATCH(
 
   await db.batch(stmts);
   await recordUsage(auth.session.workspaceId, { rowsWritten: stmts.length });
-  return NextResponse.json({ ok: true, version: nextVersion, savedAt: ts });
+  return NextResponse.json({
+    ok: true,
+    version: nextVersion,
+    savedAt: ts,
+    fixedCostSatang:
+      hasFixedCostUpdate
+        ? resolvedFixedCostSatang
+        : project.fixed_cost_satang !== null && project.fixed_cost_satang !== undefined
+          ? Number(project.fixed_cost_satang)
+          : Number(project.budget_thb) * 100,
+  });
 }

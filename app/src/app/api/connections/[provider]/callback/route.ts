@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAuth } from "@/server/auth/session";
 import { getDb, nowIso, writeAuditEvent } from "@/server/db/client";
 import { randomToken, sha256Hex } from "@/server/crypto";
+import { isFreeLocalMode } from "@/server/providers/capability";
 
 export async function GET(
   request: Request,
@@ -11,6 +12,21 @@ export async function GET(
   if (!auth.ok) return auth.response;
 
   const { provider } = await context.params;
+
+  if (isFreeLocalMode()) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "EXTERNAL_OAUTH_DISABLED_IN_FREE_MODE",
+        freeOfflineMode: true,
+        provider,
+        messageTh:
+          "โหมดใช้งานฟรีบนเครื่องปิดรับ OAuth Callback จากภายนอก (คงข้อมูลการเชื่อมต่อเดิมในฐานไว้ไม่ลบ)",
+      },
+      { status: 403 }
+    );
+  }
+
   const { searchParams } = new URL(request.url);
   const state = searchParams.get("state");
   const code = searchParams.get("code");

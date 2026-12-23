@@ -13,9 +13,16 @@ import {
   type ShotItem,
 } from "@/lib/domain/script-generator";
 import type { PlatformId } from "@/lib/config";
+import { isExternalAiAllowed } from "@/server/providers/capability";
 
 const briefActionSchema = z.object({
-  action: z.enum(["regenerate_template", "rewrite_shot", "save_snapshot_version", "rollback_version", "ai_assist_request"]),
+  action: z.enum([
+    "regenerate_template",
+    "rewrite_shot",
+    "save_snapshot_version",
+    "rollback_version",
+    "ai_assist_request",
+  ]),
   sourceVersionId: z.string().optional(),
   shotId: z.string().optional(),
   styleHint: z.enum(["punchier", "clearer_proof", "shorter"]).optional(),
@@ -33,7 +40,10 @@ export async function POST(
 
   const { id } = await context.params;
   const db = await getDb();
-  const project = await db.get<Record<string, unknown>>(`SELECT * FROM creative_projects WHERE id = ?`, id);
+  const project = await db.get<Record<string, unknown>>(
+    `SELECT * FROM creative_projects WHERE id = ?`,
+    id
+  );
 
   if (!project) {
     return NextResponse.json({ error: "NOT_FOUND", messageTh: "ไม่พบงานบรีฟนี้" }, { status: 404 });
@@ -44,7 +54,10 @@ export async function POST(
   const body = await request.json();
   const parsed = briefActionSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "VALIDATION_ERROR", messageTh: "คำสั่งจัดการบรีฟไม่ถูกต้อง" }, { status: 400 });
+    return NextResponse.json(
+      { error: "VALIDATION_ERROR", messageTh: "คำสั่งจัดการบรีฟไม่ถูกต้อง" },
+      { status: 400 }
+    );
   }
 
   const d = parsed.data;
@@ -53,6 +66,19 @@ export async function POST(
   const evidence = JSON.parse(String(project.selected_evidence_json || "[]")) as ProductEvidenceItem[];
 
   if (d.action === "ai_assist_request") {
+    // Strictly block external AI in Free Local Mode even if env keys exist (Spec §01)
+    if (!isExternalAiAllowed()) {
+      return NextResponse.json(
+        {
+          error: "AI_DISABLED_IN_FREE_LOCAL_MODE",
+          freeOfflineMode: true,
+          messageTh:
+            "โหมดใช้งานฟรีบนเครื่องปิดการส่งข้อมูลไปยัง AI ภายนอกเพื่อรักษาค่าใช้จ่าย 0 บาท (ไม่มีข้อมูลถูกส่งออก) กรุณาใช้เทมเพลตภาษาไทยในเครื่องของ Studio",
+        },
+        { status: 403 }
+      );
+    }
+
     const ws = await db.get<{ ai_enabled: number; ai_daily_budget_satang: number }>(
       `SELECT ai_enabled, ai_daily_budget_satang FROM workspaces WHERE id = ?`,
       auth.session.workspaceId
@@ -62,7 +88,7 @@ export async function POST(
         {
           error: "AI_DISABLED_BY_POLICY",
           messageTh:
-            "Workspace นี้ปิดการส่งข้อมูลไปยัง AI ภายนอกอยู่ (ไม่มีข้อมูลถูกส่งออก) กรุณาใช้โหมด Template ภาษาไทยฟรี หรือเปิดสิทธิ์พร้อมตั้งงบที่หน้า ตั้งค่าโควตา",
+            "Workspace นี้ปิดการส่งข้อมูลไปยัง AI ภายนอกอยู่ (ไม่มีข้อมูลถูกส่งออก) กรุณาใช้โหมด Template ภาษาไทยฟรี",
         },
         { status: 403 }
       );
@@ -88,7 +114,10 @@ export async function POST(
       id
     );
     if (!target) {
-      return NextResponse.json({ error: "NOT_FOUND", messageTh: "ไม่พบเวอร์ชันที่ต้องการย้อนกลับ" }, { status: 404 });
+      return NextResponse.json(
+        { error: "NOT_FOUND", messageTh: "ไม่พบเวอร์ชันที่ต้องการย้อนกลับ" },
+        { status: 404 }
+      );
     }
     await db.run(
       `UPDATE creative_projects SET active_script_version_id = ?, product_anchor_title = ?, updated_at = ? WHERE id = ?`,
@@ -137,7 +166,7 @@ export async function POST(
     }));
 
     const newShots = srcShots.map((s) =>
-      d.action === "rewrite_shot" && s.id === d.shotId
+      d.action === "rewrite_shot" && s.id === d.shotId && !s.isLocked
         ? rewriteSingleShot(
             s,
             String(snapshot.title || project.title),
@@ -251,12 +280,21 @@ export async function POST(
     }
   }
 
+  // Guard unconfirmed fields when regenerating from snapshot
+  const safeEvidence = evidence.filter(
+    (e) => e.kind !== "prohibited_claim" && !e.id.startsWith("ev-unconfirmed-")
+  );
+  const effectiveBudgetThb =
+    project.fixed_cost_satang !== null && project.fixed_cost_satang !== undefined
+      ? Math.round(Number(project.fixed_cost_satang) / 100)
+      : Number(project.budget_thb);
+
   const angles = generateThreeAngleBriefs({
     platform: String(project.platform) as PlatformId,
     productTitle: String(snapshot.title || project.title),
     category: String(snapshot.categoryL1 || "ทั่วไป"),
-    variantName: String(snapshot.variantName || "มาตรฐาน"),
-    skuId: String(snapshot.skuId || project.sku_id || "DEFAULT"),
+    variantName: String(snapshot.variantName || "ระดับสินค้า"),
+    skuId: String(snapshot.skuId || project.selected_sku_id || project.sku_id || "ระดับสินค้า"),
     shopName: String(snapshot.shopName || "ร้านค้า"),
     listPriceSatang: snapshot.listPriceSatang ?? null,
     eligibleBaseSatang: snapshot.eligibleBaseSatang ?? null,
@@ -266,10 +304,10 @@ export async function POST(
     goal: String(project.goal),
     audience: String(project.audience),
     spokenStyle: String(project.spoken_style),
-    budgetThb: Number(project.budget_thb),
+    budgetThb: effectiveBudgetThb,
     equipment: String(project.equipment),
     handsOnNotes: String(project.hands_on_notes || ""),
-    evidence,
+    evidence: safeEvidence,
   });
 
   const primaryAngle = angles[0];

@@ -6,10 +6,12 @@ import { randomToken } from "@/server/crypto";
 import {
   buildEvidenceListForProduct,
   generateThreeAngleBriefs,
+  type ProductEvidenceItem,
   type ScriptDurationSec,
   type ScriptTone,
 } from "@/lib/domain/script-generator";
 import { isValidPlatform, type PlatformId } from "@/lib/config";
+import { getLocalProductById } from "@/server/providers/catalog-query";
 
 export async function GET(request: Request) {
   const auth = await requireAuth();
@@ -17,29 +19,30 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const platform = searchParams.get("platform");
+  const accountId = searchParams.get("accountId")?.trim();
   const db = await getDb();
 
-  const rows =
-    platform && isValidPlatform(platform)
-      ? await db.all<Record<string, unknown>>(
-          `SELECT cp.id, cp.platform, cp.account_id, cp.product_pk, cp.variant_id, cp.external_product_id,
-                  cp.sku_id, cp.source, cp.title, cp.tone, cp.duration_sec, cp.stage,
-                  cp.price_stale_flag, cp.active_media_asset_id, cp.updated_at
-           FROM creative_projects cp
-           WHERE cp.workspace_id = ? AND cp.platform = ?
-           ORDER BY cp.updated_at DESC LIMIT 50`,
-          auth.session.workspaceId,
-          platform
-        )
-      : await db.all<Record<string, unknown>>(
-          `SELECT cp.id, cp.platform, cp.account_id, cp.product_pk, cp.variant_id, cp.external_product_id,
-                  cp.sku_id, cp.source, cp.title, cp.tone, cp.duration_sec, cp.stage,
-                  cp.price_stale_flag, cp.active_media_asset_id, cp.updated_at
-           FROM creative_projects cp
-           WHERE cp.workspace_id = ?
-           ORDER BY cp.updated_at DESC LIMIT 50`,
-          auth.session.workspaceId
-        );
+  const where: string[] = ["cp.workspace_id = ?"];
+  const args: unknown[] = [auth.session.workspaceId];
+  if (platform && isValidPlatform(platform)) {
+    where.push("cp.platform = ?");
+    args.push(platform);
+  }
+  if (accountId && accountId !== "all") {
+    where.push("cp.account_id = ?");
+    args.push(accountId);
+  }
+
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT cp.id, cp.platform, cp.account_id, cp.product_pk, cp.variant_id, cp.external_product_id,
+            cp.sku_id, cp.selected_sku_id, cp.source, cp.title, cp.tone, cp.duration_sec,
+            cp.budget_thb, cp.fixed_cost_satang, cp.variable_cost_satang, cp.target_orders,
+            cp.stage, cp.price_stale_flag, cp.price_changed_notice, cp.active_media_asset_id, cp.updated_at
+     FROM creative_projects cp
+     WHERE ${where.join(" AND ")}
+     ORDER BY cp.updated_at DESC LIMIT 50`,
+    ...args
+  );
 
   await recordUsage(auth.session.workspaceId, { rowsRead: Math.max(rows.length, 1) });
   return NextResponse.json({ projects: rows });
@@ -48,12 +51,16 @@ export async function GET(request: Request) {
 const createProjectSchema = z.object({
   platform: z.enum(["tiktok_shop", "shopee"]),
   productPk: z.string().min(1),
-  variantId: z.string().optional(),
-  skuId: z.string().optional(),
-  accountId: z.string().optional(),
+  variantId: z.string().min(1).nullable().optional(),
+  skuId: z.string().min(1).nullable().optional(),
+  selectedSkuId: z.string().min(1).nullable().optional(),
+  accountId: z.string().min(1).max(120).optional(),
   tone: z.enum(["honest", "demo", "review", "faceless"]).default("demo"),
   durationSec: z.union([z.literal(15), z.literal(30), z.literal(45), z.literal(60)]).default(30),
-  budgetThb: z.number().int().min(0).max(1_000_000).default(500),
+  budgetThb: z.number().finite().min(0).max(1_000_000).optional(),
+  fixedCostSatang: z.number().finite().int().min(0).max(100_000_000).optional(),
+  variableCostSatang: z.number().finite().int().min(0).max(100_000_000).optional(),
+  targetOrders: z.number().finite().int().min(0).max(1_000_000).nullable().optional(),
   equipment: z.string().max(200).default("มือถือ 1 เครื่อง + ขาตั้งโต๊ะ"),
   handsOnNotes: z.string().max(1000).default(""),
 });
@@ -62,98 +69,200 @@ export async function POST(request: Request) {
   const auth = await requireAuth();
   if (!auth.ok) return auth.response;
 
-  const body = await request.json();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "INVALID_JSON", messageTh: "รูปแบบข้อมูลสำหรับสร้างงานบรีฟไม่ถูกต้อง" },
+      { status: 400 }
+    );
+  }
+
   const parsed = createProjectSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "VALIDATION_ERROR", messageTh: "ข้อมูลสำหรับสร้างงานบรีฟไม่ถูกต้อง" },
-      { status: 400 }
+      {
+        error: "VALIDATION_ERROR",
+        messageTh:
+          parsed.error.issues[0]?.message ||
+          "ข้อมูลต้นทุนหรือพารามิเตอร์สร้างงานบรีฟไม่ถูกต้อง (ต้องไม่ติดลบหรือไม่ใช่ NaN/Infinity)",
+      },
+      { status: 422 }
     );
   }
 
   const d = parsed.data;
   const db = await getDb();
 
-  const product = await db.get<Record<string, unknown>>(
-    `SELECT * FROM products
-     WHERE workspace_id = ? AND platform = ? AND (id = ? OR external_product_id = ?)
-     LIMIT 1`,
-    auth.session.workspaceId,
-    d.platform,
-    d.productPk,
-    d.productPk
-  );
+  // Strict scoped product lookup (PK-first, unambiguous external ID fallback — T15)
+  const lookup = await getLocalProductById({
+    workspaceId: auth.session.workspaceId,
+    id: d.productPk,
+    platform: d.platform,
+    accountId: d.accountId,
+  });
 
-  if (!product) {
+  if (lookup.ambiguous) {
     return NextResponse.json(
-      { error: "PRODUCT_NOT_FOUND", messageTh: "ไม่พบสินค้าที่เลือกในแพลตฟอร์มนี้" },
+      {
+        error: "AMBIGUOUS_PRODUCT_ID",
+        candidates: lookup.candidates ?? [],
+        messageTh:
+          lookup.messageTh || "พบรหัสสินค้ามากกว่า 1 รายการ กรุณาระบุรหัสภายใน (productPk) และบัญชีให้ชัดเจน",
+      },
+      { status: 409 }
+    );
+  }
+
+  if (!lookup.found || !lookup.product) {
+    return NextResponse.json(
+      { error: "PRODUCT_NOT_FOUND", messageTh: "ไม่พบสินค้าที่เลือกในแพลตฟอร์มและบัญชีนี้" },
       { status: 404 }
     );
   }
 
-  const productIdPk = String(product.id);
-  const variant = d.variantId
-    ? await db.get<Record<string, unknown>>(
-        `SELECT * FROM variants WHERE id = ? AND product_pk = ? LIMIT 1`,
-        d.variantId,
-        productIdPk
-      )
-    : d.skuId
-      ? await db.get<Record<string, unknown>>(
-          `SELECT * FROM variants WHERE sku_id = ? AND product_pk = ? LIMIT 1`,
-          d.skuId,
-          productIdPk
-        )
-      : await db.get<Record<string, unknown>>(
-          `SELECT * FROM variants WHERE product_pk = ? ORDER BY sku_id ASC LIMIT 1`,
-          productIdPk
-        );
+  const product = lookup.product;
+  const allVariants = lookup.variants ?? [];
+  const productIdPk = product.id;
 
-  const skuId = variant ? String(variant.sku_id) : "DEFAULT";
-  const variantName = variant ? String(variant.variant_name) : "มาตรฐาน";
-  const listPriceSatang =
-    variant && variant.list_price_satang !== null
-      ? Number(variant.list_price_satang)
-      : product.min_price_satang !== null
-        ? Number(product.min_price_satang)
-        : null;
-  const eligibleBaseSatang =
-    variant && variant.eligible_base_satang !== null ? Number(variant.eligible_base_satang) : null;
-  const commissionBps =
-    variant && variant.commission_bps !== null ? Number(variant.commission_bps) : null;
-  const stock = variant && variant.stock !== null ? Number(variant.stock) : null;
+  // Strictly validate variantId / skuId / selectedSkuId against product + workspace + account (422 on mismatch!)
+  const requestedSku = d.selectedSkuId ?? d.skuId ?? null;
+  let chosenVariant = null;
 
-  const evidence = buildEvidenceListForProduct({
-    externalProductId: String(product.external_product_id),
-    title: String(product.title),
-    shopName: String(product.shop_name),
-    category: String(product.category_l1),
+  if (d.variantId) {
+    chosenVariant = allVariants.find((v) => v.id === d.variantId) ?? null;
+    if (!chosenVariant) {
+      return NextResponse.json(
+        {
+          error: "INVALID_VARIANT",
+          messageTh: `รหัสรุ่น (${d.variantId}) ไม่ตรงกับสินค้าและบัญชีที่เลือก`,
+        },
+        { status: 422 }
+      );
+    }
+    if (requestedSku && chosenVariant.skuId !== requestedSku) {
+      return NextResponse.json(
+        {
+          error: "VARIANT_SKU_MISMATCH",
+          messageTh: `รหัส SKU (${requestedSku}) ไม่ตรงกับ variantId (${d.variantId}) ที่เลือก`,
+        },
+        { status: 422 }
+      );
+    }
+  } else if (requestedSku) {
+    chosenVariant = allVariants.find((v) => v.skuId === requestedSku) ?? null;
+    if (!chosenVariant) {
+      return NextResponse.json(
+        {
+          error: "INVALID_SKU",
+          messageTh: `รหัส SKU (${requestedSku}) ไม่ตรงกับสินค้าและบัญชีที่เลือก`,
+        },
+        { status: 422 }
+      );
+    }
+  } else if (allVariants.length === 1) {
+    chosenVariant = allVariants[0];
+  } else if (allVariants.length > 1) {
+    // Reject ambiguous brief creation when multiple SKUs exist and caller didn't pick one?
+    // Keep product-level null SKU without blindly fabricating DEFAULT or guessing variants[0]!
+    chosenVariant = null;
+  }
+
+  // Exact satang cost persistence (T05): preserves 0 (0 satang) and 500.49 (50049 satang)!
+  const fixedCostSatang =
+    d.fixedCostSatang !== undefined
+      ? d.fixedCostSatang
+      : d.budgetThb !== undefined
+        ? Math.round(d.budgetThb * 100)
+        : 50_000;
+  const variableCostSatang = d.variableCostSatang ?? 0;
+  const targetOrders = d.targetOrders ?? null;
+  const legacyBudgetThb = Math.round(fixedCostSatang / 100);
+
+  const skuId = chosenVariant
+    ? chosenVariant.isProductLevel || chosenVariant.skuId === "__PRODUCT__"
+      ? null
+      : chosenVariant.skuId
+    : null;
+  const displaySkuLabel = skuId ?? "ระดับสินค้า";
+  const variantName = chosenVariant ? chosenVariant.variantName : "ระดับสินค้า";
+
+  const rawListPrice = chosenVariant
+    ? chosenVariant.listPriceSatang
+    : product.minPriceSatang === product.maxPriceSatang
+      ? product.minPriceSatang
+      : null;
+  const eligibleBaseSatang = chosenVariant ? chosenVariant.eligibleBaseSatang : null;
+  const commissionBps = chosenVariant ? chosenVariant.commissionBps : null;
+  const capPolicy = chosenVariant ? chosenVariant.capPolicy : "unknown";
+  const capSatang = chosenVariant ? chosenVariant.capSatang : null;
+  const stock = chosenVariant ? chosenVariant.stock : product.totalStock;
+  const canAttach = chosenVariant ? chosenVariant.canAttach : product.attachStatus;
+
+  // Guard unconfirmed fields so unconfirmed values NEVER become factual product claims in scripts!
+  const priceConfirmed =
+    rawListPrice !== null &&
+    chosenVariant?.provenance?.listPriceSatang?.confirmed !== false &&
+    product.provenance?.listPriceSatang?.confirmed !== false;
+  const safeScriptListPrice = priceConfirmed ? rawListPrice : null;
+  const safeScriptEligibleBase =
+    eligibleBaseSatang !== null && chosenVariant?.provenance?.eligibleBaseSatang?.confirmed !== false
+      ? eligibleBaseSatang
+      : null;
+
+  const evidence: ProductEvidenceItem[] = buildEvidenceListForProduct({
+    externalProductId: product.externalProductId,
+    title: product.title,
+    shopName: product.shopName,
+    category: product.categoryL1,
     variantName,
-    skuId,
-    listPriceSatang,
-    eligibleBaseSatang,
+    skuId: displaySkuLabel,
+    listPriceSatang: safeScriptListPrice,
+    eligibleBaseSatang: safeScriptEligibleBase,
     stock,
-    demoShotIdea: product.demo_shot_idea ? String(product.demo_shot_idea) : null,
-    source: String(product.source),
-    observedAt: String(product.observed_at),
+    demoShotIdea: product.demoShotIdea,
+    source: product.source,
+    observedAt: product.observedAt,
   });
+
+  const unconfirmedNotes: string[] = [];
+  if (safeScriptEligibleBase === null) {
+    unconfirmedNotes.push("ยังไม่มีฐานคิดค่าคอมมิชชันสุทธิที่ยืนยัน — ห้ามอ้างตัวเลขส่วนลดหรือค่าคอมฯ ในคลิป");
+  }
+  if (capPolicy === "unknown") {
+    unconfirmedNotes.push("ยังไม่ทราบเพดานค่าคอมมิชชัน — ตัวเลขคำนวณเป็นสมมติฐานก่อนจำกัดเพดาน");
+  }
+  if (canAttach === "unknown") {
+    unconfirmedNotes.push("สถานะปักตะกร้าเป็น 'รอตรวจในแอป' — ต้องตรวจสิทธิ์ปักจริงในแอปปลายทางก่อนลงคลิป");
+  }
+  if (unconfirmedNotes.length > 0) {
+    evidence.push({
+      id: `ev-unconfirmed-${displaySkuLabel}`,
+      kind: "needs_test",
+      label: "ข้อมูลที่ยังไม่ยืนยัน (ห้ามนำมาเคลมเป็นข้อเท็จจริง)",
+      detail: unconfirmedNotes.join(" • "),
+      sourceRef: "ระบบตรวจสอบความน่าเชื่อถือของข้อมูล",
+      selected: false,
+    });
+  }
 
   const angles = generateThreeAngleBriefs({
     platform: d.platform as PlatformId,
-    productTitle: String(product.title),
-    category: String(product.category_l1),
+    productTitle: product.title,
+    category: product.categoryL1,
     variantName,
-    skuId,
-    shopName: String(product.shop_name),
-    listPriceSatang,
-    eligibleBaseSatang,
-    demoShotIdea: product.demo_shot_idea ? String(product.demo_shot_idea) : null,
+    skuId: displaySkuLabel,
+    shopName: product.shopName,
+    listPriceSatang: safeScriptListPrice,
+    eligibleBaseSatang: safeScriptEligibleBase,
+    demoShotIdea: product.demoShotIdea,
     tone: d.tone as ScriptTone,
     durationSec: d.durationSec as ScriptDurationSec,
     goal: "สร้างยอดคลิกตะกร้าอย่างตรงไปตรงมา",
     audience: "ผู้ซื้อสินค้าในไทยที่ต้องการเห็นการใช้งานจริง",
     spokenStyle: "ภาษาพูดครีเอเตอร์ไทยเป็นธรรมชาติ",
-    budgetThb: d.budgetThb,
+    budgetThb: legacyBudgetThb,
     equipment: d.equipment,
     handsOnNotes: d.handsOnNotes,
     evidence,
@@ -162,23 +271,28 @@ export async function POST(request: Request) {
   const projectId = `proj_${randomToken(8)}`;
   const ts = nowIso();
   const snapshot = {
-    externalProductId: String(product.external_product_id),
-    title: String(product.title),
-    shopId: String(product.shop_id),
-    shopName: String(product.shop_name),
-    categoryL1: String(product.category_l1),
+    externalProductId: product.externalProductId,
+    title: product.title,
+    shopId: product.shopId,
+    shopName: product.shopName,
+    categoryL1: product.categoryL1,
     skuId,
     variantName,
-    listPriceSatang,
+    listPriceSatang: rawListPrice,
     eligibleBaseSatang,
     commissionBps,
-    capPolicy: variant ? String(variant.cap_policy) : "unknown",
-    capSatang: variant && variant.cap_satang !== null ? Number(variant.cap_satang) : null,
+    capPolicy,
+    capSatang,
     stock,
-    canAttach: variant ? String(variant.can_attach) : String(product.attach_status),
-    demoShotIdea: product.demo_shot_idea ? String(product.demo_shot_idea) : null,
-    imageRights: String(product.image_rights),
-    source: String(product.source),
+    canAttach,
+    demoShotIdea: product.demoShotIdea,
+    imageRights: product.imageRights,
+    source: product.source,
+    importMethod: product.importMethod ?? null,
+    fixedCostSatang,
+    variableCostSatang,
+    targetOrders,
+    unconfirmedFields: unconfirmedNotes,
     verifiedAt: ts,
   };
 
@@ -187,25 +301,30 @@ export async function POST(request: Request) {
     {
       sql: `INSERT INTO creative_projects (
         id, workspace_id, platform, account_id, product_pk, variant_id,
-        external_product_id, sku_id, source, title, tone, duration_sec,
-        budget_thb, equipment, hands_on_notes, selected_evidence_json,
+        external_product_id, sku_id, selected_sku_id, source, title, tone, duration_sec,
+        budget_thb, fixed_cost_satang, variable_cost_satang, target_orders,
+        equipment, hands_on_notes, selected_evidence_json,
         product_snapshot_json, active_angle_index, active_script_version_id,
         stage, ai_assisted, product_anchor_title, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'scripting', 0, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'scripting', 0, ?, ?, ?)`,
       params: [
         projectId,
         auth.session.workspaceId,
         d.platform,
-        d.accountId || String(product.account_id),
+        product.accountId,
         productIdPk,
-        variant ? String(variant.id) : null,
-        String(product.external_product_id),
+        chosenVariant ? chosenVariant.id : null,
+        product.externalProductId,
         skuId,
-        String(product.source),
-        `${String(product.title)} (${variantName}) — ${d.durationSec} วิ`,
+        skuId,
+        product.source,
+        `${product.title} (${variantName}) — ${d.durationSec} วิ`,
         d.tone,
         d.durationSec,
-        d.budgetThb,
+        legacyBudgetThb,
+        fixedCostSatang,
+        variableCostSatang,
+        targetOrders,
         d.equipment,
         d.handsOnNotes,
         JSON.stringify(evidence),
@@ -283,7 +402,7 @@ export async function POST(request: Request) {
     resourceType: "creative_project",
     resourceId: projectId,
     platform: d.platform,
-    summaryTh: `สร้างบรีฟคลิป ${d.durationSec} วิ สำหรับ ${String(product.title)} (${skuId}) ด้วย Template ภาษาไทย`,
+    summaryTh: `สร้างบรีฟคลิป ${d.durationSec} วิ สำหรับ ${product.title} (${displaySkuLabel}) ด้วย Template ภาษาไทย`,
   });
 
   return NextResponse.json(
@@ -291,6 +410,12 @@ export async function POST(request: Request) {
       ok: true,
       projectId,
       platform: d.platform,
+      accountId: product.accountId,
+      variantId: chosenVariant ? chosenVariant.id : null,
+      selectedSkuId: skuId,
+      fixedCostSatang,
+      variableCostSatang,
+      targetOrders,
       activeScriptVersionId: firstVersionId,
       studioUrl: `/${d.platform}/studio/${projectId}`,
     },

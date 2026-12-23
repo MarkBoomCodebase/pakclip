@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAuth } from "@/server/auth/session";
 import { getDb, recordUsage } from "@/server/db/client";
 import { isValidPlatform, type PlatformId } from "@/lib/config";
+import { buildCanonicalProductUrl } from "@/lib/domain/url-resolver";
 
 export async function GET(request: Request) {
   const auth = await requireAuth();
@@ -23,7 +24,8 @@ export async function GET(request: Request) {
   );
 
   const urgentAlerts = await db.all<Record<string, unknown>>(
-    `SELECT ci.id, p.id AS product_pk, p.external_product_id, p.title, p.total_stock, p.attach_status,
+    `SELECT ci.id, p.id AS product_pk, p.external_product_id, p.shop_id, p.source, p.title, p.total_stock, p.attach_status,
+            p.image_media_id, p.source_url, p.product_url, p.affiliate_url,
             ci.last_change_alert_json, ci.stage
      FROM collection_items ci
      JOIN products p ON p.id = ci.product_pk
@@ -54,9 +56,10 @@ export async function GET(request: Request) {
   }
 
   const topProducts = await db.all<Record<string, unknown>>(
-    `SELECT p.id, p.external_product_id, p.title, p.shop_name, p.category_l1, p.source,
+    `SELECT p.id, p.external_product_id, p.shop_id, p.title, p.shop_name, p.category_l1, p.source,
             p.min_price_satang, p.max_price_satang, p.max_commission_bps, p.max_est_commission_satang,
-            p.total_stock, p.attach_status, p.demo_shot_idea
+            p.total_stock, p.attach_status, p.demo_shot_idea,
+            p.image_media_id, p.source_url, p.product_url, p.affiliate_url
      FROM products p
      WHERE p.workspace_id = ? AND p.platform = ? AND ${presetWhere}
      ORDER BY COALESCE(p.max_est_commission_satang, -1) DESC LIMIT 5`,
@@ -94,11 +97,37 @@ export async function GET(request: Request) {
     windowLabelTh: "ช่วง 7 วันล่าสุด (จากรายการที่คุณบันทึกและชุดข้อมูลจำลอง Demo — ไม่ใช่อันดับทั้งประเทศ)",
     presetRuleTh,
     ongoingProjects,
-    urgentAlerts: urgentAlerts.map((a) => ({
-      ...a,
-      lastChangeAlert: a.last_change_alert_json ? JSON.parse(String(a.last_change_alert_json)) : null,
-    })),
-    topProducts,
+    urgentAlerts: urgentAlerts.map((a) => {
+      const imageMediaId = a.image_media_id ? String(a.image_media_id) : null;
+      const source = a.source ? String(a.source) : "DEMO";
+      const externalProductId = String(a.external_product_id);
+      const shopId = a.shop_id ? String(a.shop_id) : null;
+      return {
+        ...a,
+        imageMediaId,
+        imageUrl: imageMediaId ? `/api/products/images/${imageMediaId}` : null,
+        sourceUrl: a.source_url ? String(a.source_url) : a.product_url ? String(a.product_url) : null,
+        affiliateUrl: a.affiliate_url ? String(a.affiliate_url) : null,
+        canonicalUrl:
+          source !== "DEMO" ? buildCanonicalProductUrl(platform, externalProductId, shopId) : null,
+        lastChangeAlert: a.last_change_alert_json ? JSON.parse(String(a.last_change_alert_json)) : null,
+      };
+    }),
+    topProducts: topProducts.map((p) => {
+      const imageMediaId = p.image_media_id ? String(p.image_media_id) : null;
+      const source = String(p.source);
+      const externalProductId = String(p.external_product_id);
+      const shopId = p.shop_id ? String(p.shop_id) : null;
+      return {
+        ...p,
+        imageMediaId,
+        imageUrl: imageMediaId ? `/api/products/images/${imageMediaId}` : null,
+        sourceUrl: p.source_url ? String(p.source_url) : p.product_url ? String(p.product_url) : null,
+        affiliateUrl: p.affiliate_url ? String(p.affiliate_url) : null,
+        canonicalUrl:
+          source !== "DEMO" ? buildCanonicalProductUrl(platform, externalProductId, shopId) : null,
+      };
+    }),
     topShops,
     topVideos,
     topCreatorsNoticeTh:

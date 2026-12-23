@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAuth } from "@/server/auth/session";
 import { getDb, nowIso, writeAuditEvent } from "@/server/db/client";
 import { randomToken, sha256Hex } from "@/server/crypto";
+import { isFreeLocalMode } from "@/server/providers/capability";
 
 export async function POST(
   _request: Request,
@@ -11,6 +12,23 @@ export async function POST(
   if (!auth.ok) return auth.response;
 
   const { provider } = await context.params;
+
+  // Strictly block outbound OAuth initiation in Free Local Mode (Spec §01)
+  if (isFreeLocalMode()) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "EXTERNAL_OAUTH_DISABLED_IN_FREE_MODE",
+        freeOfflineMode: true,
+        readyForLiveOAuth: false,
+        provider,
+        messageTh:
+          "โหมดใช้งานฟรีบนเครื่องปิดการเชื่อม OAuth และ API ภายนอกเพื่อรักษาค่าใช้จ่าย 0 บาท (คงข้อมูลการเชื่อมต่อเดิมในฐานไว้ไม่ลบ) คุณสามารถนำเข้าสินค้า คำนวณ และสร้างบรีฟได้ทันทีโดยไม่ต้องเชื่อมบัญชีแพลตฟอร์ม",
+      },
+      { status: 403 }
+    );
+  }
+
   const supported = ["tiktok_shop_creator", "shopee_affiliate", "shopee_video"];
   if (!supported.includes(provider)) {
     return NextResponse.json(

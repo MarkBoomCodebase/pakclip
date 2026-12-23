@@ -1,6 +1,21 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { APP_CONFIG } from "@/lib/config";
-import { EMBEDDED_SCHEMA_SQL } from "@/server/db/schema-sql";
+import {
+  EMBEDDED_0003_INDEXES_SQL,
+  EMBEDDED_0003_TABLES_SQL,
+  EMBEDDED_0004_INDEXES_SQL,
+  EMBEDDED_0004_TABLES_SQL,
+  EMBEDDED_SCHEMA_SQL,
+} from "@/server/db/schema-sql";
+
+/**
+ * Cloudflare D1 Free Plan safety limits:
+ * - <= 80 statements per d1.batch() call
+ * - <= 95 bound parameters per SQL statement (D1 hard cap is 100)
+ * - No raw SQL BEGIN/COMMIT on D1 (d1.batch() handles implicit transaction per chunk)
+ */
+export const D1_MAX_BATCH_STATEMENTS = 80;
+export const D1_MAX_BOUND_PARAMS = 95;
 
 export interface QueryPlanRow {
   id: number;
@@ -55,10 +70,124 @@ interface MinimalSqliteStatement {
   run(...params: unknown[]): { changes?: number | bigint };
 }
 
-interface MinimalSqliteSync {
+export interface MinimalSqliteSync {
   exec(sql: string): void;
   prepare(sql: string): MinimalSqliteStatement;
   close(): void;
+}
+
+export interface LocalSqliteUpgradeResult {
+  addedColumns: string[];
+  tablesEnsured: string[];
+  indexesEnsured: boolean;
+}
+
+const REQUIRED_0003_COLUMNS: ReadonlyArray<{
+  table: "products" | "variants" | "creative_projects";
+  column: string;
+  definition: string;
+}> = [
+  { table: "products", column: "import_method", definition: "TEXT" },
+  { table: "products", column: "source_url", definition: "TEXT" },
+  { table: "products", column: "affiliate_url", definition: "TEXT" },
+  { table: "products", column: "provenance_json", definition: "TEXT" },
+  { table: "products", column: "observed_at", definition: "TEXT" },
+  { table: "products", column: "rating", definition: "REAL" },
+  { table: "products", column: "review_count", definition: "INTEGER" },
+  { table: "products", column: "sales_count_text", definition: "TEXT" },
+  { table: "products", column: "min_commission_satang", definition: "INTEGER" },
+  { table: "products", column: "max_commission_satang", definition: "INTEGER" },
+  { table: "products", column: "max_commission_bps", definition: "INTEGER" },
+  { table: "products", column: "image_media_id", definition: "TEXT" },
+  { table: "products", column: "image_rights_note", definition: "TEXT" },
+  { table: "variants", column: "provenance_json", definition: "TEXT" },
+  { table: "variants", column: "observed_at", definition: "TEXT" },
+  { table: "variants", column: "is_product_level", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "creative_projects", column: "fixed_cost_satang", definition: "INTEGER" },
+  { table: "creative_projects", column: "variable_cost_satang", definition: "INTEGER" },
+  { table: "creative_projects", column: "target_orders", definition: "INTEGER" },
+  { table: "creative_projects", column: "selected_sku_id", definition: "TEXT" },
+  { table: "creative_projects", column: "price_changed_notice", definition: "TEXT" },
+];
+
+const REQUIRED_0003_TABLES = [
+  "import_batches",
+  "import_drafts",
+  "import_mapping_presets",
+  "product_price_history",
+  "calculator_scenarios",
+  "product_images",
+] as const;
+
+/**
+ * Idempotently upgrades an existing pre-0003 or pre-0004 local SQLite database to the latest schema.
+ * Inspects PRAGMA table_info(...) and adds only missing columns, tables, and indexes.
+ * Never mutates, deletes, or duplicates existing user rows.
+ */
+export function ensureLocalSqliteUpgraded(db: MinimalSqliteSync): LocalSqliteUpgradeResult {
+  db.exec(EMBEDDED_0003_TABLES_SQL);
+  db.exec(EMBEDDED_0004_TABLES_SQL);
+
+  const tableColumnSets = new Map<string, Set<string>>();
+  for (const table of ["products", "variants", "creative_projects"] as const) {
+    const infoRows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
+    const cols = new Set<string>();
+    for (const row of infoRows) {
+      if (row.name) cols.add(String(row.name));
+    }
+    tableColumnSets.set(table, cols);
+  }
+
+  const addedColumns: string[] = [];
+  for (const spec of REQUIRED_0003_COLUMNS) {
+    const existingCols = tableColumnSets.get(spec.table);
+    if (!existingCols || existingCols.size === 0) continue;
+    if (!existingCols.has(spec.column)) {
+      db.exec(`ALTER TABLE ${spec.table} ADD COLUMN ${spec.column} ${spec.definition};`);
+      existingCols.add(spec.column);
+      addedColumns.push(`${spec.table}.${spec.column}`);
+    }
+  }
+
+  db.exec(EMBEDDED_0003_INDEXES_SQL);
+  db.exec(EMBEDDED_0004_INDEXES_SQL);
+
+  return {
+    addedColumns,
+    tablesEnsured: [...REQUIRED_0003_TABLES],
+    indexesEnsured: true,
+  };
+}
+
+export function chunkStatementsForD1(
+  statements: DbStatement[],
+  chunkSize = D1_MAX_BATCH_STATEMENTS
+): DbStatement[][] {
+  const safeSize = Math.min(Math.max(1, Math.floor(chunkSize)), D1_MAX_BATCH_STATEMENTS);
+  const chunks: DbStatement[][] = [];
+  for (let i = 0; i < statements.length; i += safeSize) {
+    chunks.push(statements.slice(i, i + safeSize));
+  }
+  return chunks;
+}
+
+function assertD1ParamLimit(stmt: DbStatement): void {
+  const count = stmt.params?.length ?? 0;
+  if (count > D1_MAX_BOUND_PARAMS) {
+    throw new Error(
+      `D1_BOUND_PARAM_LIMIT_EXCEEDED: statement has ${count} params (max ${D1_MAX_BOUND_PARAMS})`
+    );
+  }
+}
+
+/**
+ * Executes a statement batch safely on both local SQLite and Cloudflare D1:
+ * - Local SQLite: atomic BEGIN IMMEDIATE / COMMIT with automatic ROLLBACK on error
+ * - Cloudflare D1: chunked into <= 80 statements per d1.batch() (no raw BEGIN/COMMIT)
+ */
+export async function runInTransaction(db: DbHandle, statements: DbStatement[]): Promise<void> {
+  if (statements.length === 0) return;
+  await db.batch(statements);
 }
 
 function sanitizeParam(value: unknown): unknown {
@@ -69,6 +198,11 @@ function sanitizeParam(value: unknown): unknown {
 
 function createD1Handle(d1: MinimalD1Database): DbHandle {
   const prep = (sql: string, params: unknown[]) => {
+    if (params.length > D1_MAX_BOUND_PARAMS) {
+      throw new Error(
+        `D1_BOUND_PARAM_LIMIT_EXCEEDED: query has ${params.length} params (max ${D1_MAX_BOUND_PARAMS})`
+      );
+    }
     const stmt = d1.prepare(sql);
     return params.length > 0 ? stmt.bind(...params.map(sanitizeParam)) : stmt;
   };
@@ -88,10 +222,11 @@ function createD1Handle(d1: MinimalD1Database): DbHandle {
     },
     async batch(statements: DbStatement[]) {
       if (statements.length === 0) return;
-      // Chunk batches safely so D1 never hits payload size limits
-      const chunkSize = 80;
-      for (let i = 0; i < statements.length; i += chunkSize) {
-        const slice = statements.slice(i, i + chunkSize);
+      for (const s of statements) {
+        assertD1ParamLimit(s);
+      }
+      // Chunk batches safely (<= 80 statements per d1.batch, zero raw BEGIN/COMMIT)
+      for (const slice of chunkStatementsForD1(statements, D1_MAX_BATCH_STATEMENTS)) {
         await d1.batch(slice.map((s) => prep(s.sql, s.params ?? [])));
       }
     },
@@ -135,6 +270,7 @@ async function getLocalSqliteHandle(): Promise<DbHandle> {
     db.exec("PRAGMA foreign_keys = ON;");
     db.exec("PRAGMA busy_timeout = 5000;");
     db.exec(EMBEDDED_SCHEMA_SQL);
+    ensureLocalSqliteUpgraded(db);
     globalThis.__pakclipLocalSqlite = db;
     globalThis.__pakclipLocalSqlitePath = targetPath;
   }
@@ -154,14 +290,18 @@ async function getLocalSqliteHandle(): Promise<DbHandle> {
     },
     async batch(statements: DbStatement[]) {
       if (statements.length === 0) return;
-      db.exec("BEGIN TRANSACTION");
+      db.exec("BEGIN IMMEDIATE");
       try {
         for (const s of statements) {
           db.prepare(s.sql).run(...(s.params ?? []).map(sanitizeParam));
         }
         db.exec("COMMIT");
       } catch (err) {
-        db.exec("ROLLBACK");
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // ignore rollback error when transaction already aborted
+        }
         throw err;
       }
     },
