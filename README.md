@@ -11,24 +11,54 @@
 
 ---
 
+## PAKCLIP — Free 4-Systems Upgrade (`฿0` API Cost • Offline Local OCR)
+
+อัปเกรดชุดใช้งานฟรีบนเครื่อง (`APP_CONFIG.freeOfflineMode = true`) ให้ครีเอเตอร์เตรียมสินค้า ค้นหา เปรียบเทียบ คำนวณความคุ้มค่า และส่งเข้า Studio เดิมได้ครบจบโดยไม่ต้องใช้ Shopee/TikTok Open API, OpenAI/Gemini API Key หรือ Cloud OCR:
+
+- **System 01 — Bulk Import (`ไฟล์ / วางตาราง`):** รองรับ CSV (UTF-8 มี/ไม่มี BOM, คงสัญญา 19 คอลัมน์), TSV, Excel `.xlsx` หลายชีต (`fflate` บนเครื่อง ไม่รันสูตร/macro), คัดลอกวางจาก Excel/Google Sheets, Mapping Presets, ตัวเลือกหน่วยอัตราคอมฯ `0.12` (`percent` vs `ratio`), ตารางตรวจแก้ Virtualized 10,000 แถว, ประวัติการนำเข้า และประวัติราคา
+- **System 02 — Screenshot Import (`รูปแคป`):** อ่าน OCR ภาษาไทย+อังกฤษ (`tha+eng`) ด้วย `tesseract.js@7.0.0` + WASM + โมเดลในเครื่อง (`/ocr/*`) ผ่าน Web Worker บนเบราว์เซอร์ **100% ออฟไลน์ ไม่ส่งรูปออกนอกเครื่อง** พร้อมคิวหลายรูป หมุน 90° ครอป ปรับความชัด ไฮไลต์ตำแหน่งคำ (`bbox`) และป้าย `"กรุณาตรวจ"`
+- **System 03 — Quick Import (`ลิงก์ / กรอกเอง`):** วางรหัสสินค้า 6–25 หลัก, ลิงก์เต็ม Shopee/TikTok Shop, ข้อความแชร์ หรือหลายบรรทัดแบบออฟไลน์ (ไม่ fetch/scrape), จัดการลิงก์สั้นอย่างปลอดภัย, บันทึกร่างแยกจากคลัง และรวมข้อมูลหลายแหล่ง (ลิงก์ + รูปแคป + ตาราง) ในสินค้าเดียวกัน
+- **System 04 — Smart Calculator:** 3 ตัวเลขเด่นหน้าแรก (`ราคา`, `คอมฯ/ออเดอร์`, `จุดคุ้มทุน`), แยกฐานสุทธิ vs สมมติฐาน, รองรับต้นทุน `0` และเศษสตางค์เต็มจำนวน (`satang`/`bps`), เป้า `10/30/100` ออเดอร์ + กำไรเป้าหมาย `G` + ROI, บันทึกและเทียบฉากจำลอง (`/api/scenarios`), เทียบทุก SKU และเทียบสินค้า 2–4 ชิ้น ก่อนส่งค่าเข้า Studio เดิมทันที
+
+### คำสั่งเริ่มรันบนเครื่องแบบเร็ว (Windows PowerShell)
+
+```powershell
+Set-Location 'c:\Users\mark\Desktop\Databasket\app'
+npm ci
+npm run prepare:ocr   # เตรียมไฟล์ OCR ภาษาไทย+อังกฤษลง app\public\ocr\ สำหรับโหมดออฟไลน์
+npm run build
+npm run start         # เปิดใช้งานที่ http://127.0.0.1:3000
+```
+
+- **คู่มือการใช้งานและสำรองข้อมูลฉบับเต็ม (Windows PowerShell):** [docs/USER-GUIDE-FREE-TH.md](docs/USER-GUIDE-FREE-TH.md)
+- **แผนผังโมดูลและตารางค้นหาไฟล์สำหรับนักพัฒนา:** [docs/MODULE-MAP.md](docs/MODULE-MAP.md)
+- **ไฟล์ตัวอย่างพร้อมทดลองนำเข้า (`examples/`):**
+  - [examples/sample-shopee-a.csv](examples/sample-shopee-a.csv) — ตาราง Shopee ตัวอย่าง A (UTF-8 BOM, 1 สินค้า 2 SKU, รหัส 19 หลัก)
+  - [examples/sample-multi-sheet.xlsx](examples/sample-multi-sheet.xlsx) — Excel `.xlsx` หลายชีต (`ShopeeFeed` หัวคอลัมน์ไทย + เซลล์ `%` และ `SummaryNotes`)
+  - [examples/sample-ocr-b.png](examples/sample-ocr-b.png) และชุดภาพทดสอบใน `examples/ocr-fixtures/` (`sample-ocr-b.png`, `sample-ocr-rotated.png`, `sample-ocr-blurry.png`, `sample-ocr-multi.png`)
+
+---
+
 ## โครงสร้างโปรเจกต์
 
 ```text
 Databasket/
 ├── app/                         # เว็บแอป Next.js 16 (App Router + TypeScript strict + Tailwind v4)
+│   ├── scripts/                 # prepare-ocr-assets.mjs (เตรียม OCR ออฟไลน์) และ generate-test-fixtures.mjs
 │   ├── src/
-│   │   ├── app/                 # หน้าจอทั้ง 8 กลุ่ม (S01–S08), /login และ API Route Handlers 30 เส้นทาง
-│   │   ├── components/          # UI Components แยกตามโมดูล (AppShell, Explorer, Detail, Studio, Publish, Settings)
-│   │   ├── lib/domain/          # Pure Domain Logic: commission, url-resolver, csv-import, script-generator, publish-engine
-│   │   └── server/              # SQLite/D1 client + migrations, AES-256-GCM crypto, Session Auth, Provider Adapters
+│   │   ├── app/                 # หน้าจอทั้ง 8 กลุ่ม (S01–S08), /login และ API Route Handlers 34 เส้นทาง
+│   │   ├── components/          # UI Components แยกตามโมดูล (AppShell, Products/Import/Explorer/Detail, Studio, Publish, Settings)
+│   │   ├── lib/                 # Pure Domain Logic (commission, url-resolver, csv-import, xlsx-parser, ocr-parser, import-draft, studio, publish) + browser/ocr-worker
+│   │   └── server/              # SQLite/D1 client + migrations (0001–0003, 34 ตาราง), AES-256-GCM crypto, Session Auth, Provider Adapters
 │   ├── tests/                   # Vitest (unit + integration) และ Playwright E2E + Axe Accessibility
 │   ├── wrangler.jsonc           # โครง Cloudflare Workers + D1 + Observability (Free Plan ฿0, ไม่มี R2)
 │   └── .env.example             # รายชื่อตัวแปรสภาพแวดล้อมเปล่า (ไม่มีความลับ)
 ├── docs/
+│   ├── USER-GUIDE-FREE-TH.md    # คู่มือใช้งานโหมดฟรี 4 ระบบ, เตรียม OCR ออฟไลน์, สำรอง/กู้คืน SQLite (Windows PowerShell)
 │   ├── MODULE-MAP.md            # แผนผังโมดูล PakClip + ตาราง "จะแก้ฟีเจอร์นี้ต้องไปไฟล์ไหน?" (ไทย + อังกฤษ)
 │   ├── research/kalodata/       # ตารางการสำรวจ UX หน้าสาธารณะ (observed / proposed / unavailable)
 │   └── provider-matrix.md       # ตารางสัญญา API ทางการ TikTok Shop & Shopee + สถานะสิทธิ์
-├── examples/                    # ไฟล์ CSV ข้อมูลจำลองแยกค่าย (30 สินค้า / 34 แถวต่อค่าย) และตัวอย่างบรีฟพัดลม
+├── examples/                    # ไฟล์ตัวอย่าง CSV/XLSX/ภาพ OCR สังเคราะห์ (sample-shopee-a.csv, sample-multi-sheet.xlsx, sample-ocr-b.png, ocr-fixtures/) และชุด Demo
 ├── licenses/                    # ใบอนุญาต MIT จากต้นทาง
 └── replica/                     # recon.md, architecture.md, features.csv, parity.md, bugs.md, build-log.md, design/, clone-screens/
 ```
@@ -57,10 +87,11 @@ Databasket/
 
 ## วิธีติดตั้ง เริ่มรัน และหยุดระบบ (Windows PowerShell)
 
-### 1. ติดตั้งแพ็กเกจ (ครั้งแรก)
+### 1. ติดตั้งแพ็กเกจและเตรียมไฟล์ OCR ออฟไลน์ (ครั้งแรก)
 ```powershell
 Set-Location 'c:\Users\mark\Desktop\Databasket\app'
 npm ci
+npm run prepare:ocr
 ```
 
 ### 2. เริ่มรันในโหมดพัฒนา (Dev) หรือโหมด Production Preview

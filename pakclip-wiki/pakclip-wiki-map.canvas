@@ -1,0 +1,200 @@
+{
+  "nodes": [
+    {
+      "id": "1000000000000001",
+      "type": "group",
+      "x": -40,
+      "y": -40,
+      "width": 440,
+      "height": 620,
+      "label": "1. แหล่งข้อมูลดิบ & กติกา (Immutable Raw + Schema)",
+      "color": "3"
+    },
+    {
+      "id": "1000000000000002",
+      "type": "group",
+      "x": 480,
+      "y": -40,
+      "width": 480,
+      "height": 360,
+      "label": "2. Creator Affiliate Wiki (สูตรทำคลิป & กฎค่าย)",
+      "color": "4"
+    },
+    {
+      "id": "1000000000000003",
+      "type": "group",
+      "x": 480,
+      "y": 360,
+      "width": 480,
+      "height": 360,
+      "label": "3. PakClip Engineering Wiki (สถาปัตยกรรม & บั๊ก)",
+      "color": "5"
+    },
+    {
+      "id": "2000000000000001",
+      "type": "file",
+      "x": 0,
+      "y": 0,
+      "width": 360,
+      "height": 150,
+      "file": "AGENTS.md",
+      "color": "3"
+    },
+    {
+      "id": "2000000000000002",
+      "type": "file",
+      "x": 0,
+      "y": 180,
+      "width": 360,
+      "height": 150,
+      "file": "raw/README.md"
+    },
+    {
+      "id": "2000000000000003",
+      "type": "file",
+      "x": 0,
+      "y": 360,
+      "width": 360,
+      "height": 180,
+      "file": "index.md",
+      "color": "6"
+    },
+    {
+      "id": "3000000000000001",
+      "type": "file",
+      "x": 520,
+      "y": 0,
+      "width": 400,
+      "height": 70,
+      "file": "wiki/creator/tiktok-shop-rules.md",
+      "color": "4"
+    },
+    {
+      "id": "3000000000000002",
+      "type": "file",
+      "x": 520,
+      "y": 85,
+      "width": 400,
+      "height": 70,
+      "file": "wiki/creator/shopee-video-rules.md",
+      "color": "4"
+    },
+    {
+      "id": "3000000000000003",
+      "type": "file",
+      "x": 520,
+      "y": 170,
+      "width": 400,
+      "height": 70,
+      "file": "wiki/creator/hook-formulas-3s.md",
+      "color": "4"
+    },
+    {
+      "id": "3000000000000004",
+      "type": "file",
+      "x": 520,
+      "y": 255,
+      "width": 400,
+      "height": 70,
+      "file": "wiki/creator/break-even-decision-guide.md",
+      "color": "4"
+    },
+    {
+      "id": "4000000000000001",
+      "type": "file",
+      "x": 520,
+      "y": 400,
+      "width": 400,
+      "height": 70,
+      "file": "wiki/engineering/architecture-overview.md",
+      "color": "5"
+    },
+    {
+      "id": "4000000000000002",
+      "type": "file",
+      "x": 520,
+      "y": 485,
+      "width": 400,
+      "height": 70,
+      "file": "wiki/engineering/four-free-systems.md",
+      "color": "5"
+    },
+    {
+      "id": "4000000000000003",
+      "type": "file",
+      "x": 520,
+      "y": 570,
+      "width": 400,
+      "height": 70,
+      "file": "wiki/engineering/database-and-migrations.md",
+      "color": "5"
+    },
+    {
+      "id": "4000000000000004",
+      "type": "file",
+      "x": 520,
+      "y": 655,
+      "width": 400,
+      "height": 70,
+      "file": "wiki/engineering/bug-lessons-and-invariants.md",
+      "color": "5"
+    },
+    {
+      "id": "5000000000000001",
+      "type": "text",
+      "x": 1040,
+      "y": 140,
+      "width": 400,
+      "height": 220,
+      "text": "# วงจรดูแลคลัง (3 คำสั่งหลัก)\n\n1. **Ingest** — โยนไฟล์ลง `raw/` แล้วสั่ง AI สรุปเข้า `wiki/`\n2. **Query** — ถามเชิงวิเคราะห์แล้วบันทึกข้อสรุปกลับเข้า `wiki/`\n3. **Lint** — ตรวจลิงก์ขาด ข้อมูลขัดแย้ง และอัปเดต `log.md`\n\n> ตัวเลขราคา สต๊อก และคำนวณสตางค์ให้เก็บใน **PakClip SQLite/D1** เสมอ",
+      "color": "2"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e000000000000001",
+      "fromNode": "2000000000000002",
+      "fromSide": "right",
+      "toNode": "1000000000000002",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "Ingest ความรู้ครีเอเตอร์"
+    },
+    {
+      "id": "e000000000000002",
+      "fromNode": "2000000000000002",
+      "fromSide": "right",
+      "toNode": "1000000000000003",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "Ingest สเปก & บันทึกโค้ด"
+    },
+    {
+      "id": "e000000000000003",
+      "fromNode": "2000000000000001",
+      "fromSide": "bottom",
+      "toNode": "2000000000000003",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "label": "ควบคุมโครงสร้าง"
+    },
+    {
+      "id": "e000000000000004",
+      "fromNode": "1000000000000002",
+      "fromSide": "right",
+      "toNode": "5000000000000001",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "Query & Lint"
+    },
+    {
+      "id": "e000000000000005",
+      "fromNode": "1000000000000003",
+      "fromSide": "right",
+      "toNode": "5000000000000001",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "label": "Query & Lint"
+    }
+  ]
+}

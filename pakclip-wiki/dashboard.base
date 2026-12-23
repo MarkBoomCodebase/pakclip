@@ -1,0 +1,94 @@
+filters:
+  and:
+    - file.inFolder("wiki")
+    - 'file.ext == "md"'
+
+formulas:
+  domain_badge: 'if(domain == "creator", "🎬 Creator", if(domain == "engineering", "🛠️ Engineering", "📚 Meta"))'
+  status_badge: 'if(status == "active", "✅ ใช้งานอยู่", if(status == "needs-review", "⚠️ รอทบทวน", if(status == "draft", "📝 ร่าง", "📦 เก็บถาวร")))'
+
+properties:
+  note.title:
+    displayName: "ชื่อหัวข้อ"
+  formula.domain_badge:
+    displayName: "หมวดหลัก"
+  note.category:
+    displayName: "ประเภท"
+  note.platform:
+    displayName: "แพลตฟอร์ม"
+  formula.status_badge:
+    displayName: "สถานะ"
+  note.updated:
+    displayName: "อัปเดตล่าสุด"
+  note.source:
+    displayName: "แหล่งที่มา"
+
+views:
+  - type: table
+    name: "โน้ตทั้งหมด (All Wiki Notes)"
+    sort:
+      - property: domain
+        direction: ASC
+      - property: category
+        direction: ASC
+      - property: file.name
+        direction: ASC
+    order:
+      - file.name
+      - formula.domain_badge
+      - category
+      - platform
+      - formula.status_badge
+      - updated
+      - source
+
+  - type: table
+    name: "Creator Affiliate Playbook"
+    filters:
+      and:
+        - 'domain == "creator"'
+    sort:
+      - property: category
+        direction: ASC
+      - property: updated
+        direction: DESC
+    order:
+      - file.name
+      - category
+      - platform
+      - formula.status_badge
+      - updated
+      - source
+
+  - type: table
+    name: "PakClip Engineering Wiki"
+    filters:
+      and:
+        - 'domain == "engineering"'
+    sort:
+      - property: category
+        direction: ASC
+      - property: file.name
+        direction: ASC
+    order:
+      - file.name
+      - category
+      - formula.status_badge
+      - updated
+      - source
+
+  - type: kanban
+    name: "กระดานสถานะความรู้ (Kanban)"
+    groupBy:
+      property: note.status
+      direction: ASC
+    groupOrder:
+      - draft
+      - needs-review
+      - active
+      - archived
+    order:
+      - file.name
+      - formula.domain_badge
+      - category
+      - updated
